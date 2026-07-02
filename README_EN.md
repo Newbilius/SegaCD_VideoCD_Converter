@@ -48,7 +48,7 @@ Run the script without parameters to see the current command-line options:
 ```
 
 Currently available options:
-1) ```--fps <number>``` - Frames per second. Default: 10. At 15 FPS, playback begins to stutter periodically
+1) ```--fps <number>``` - Frames per second. Default: 8. At 10+ frames the video may start to stutter periodically.
 2) ```--region <value>``` - Target console region. Supported values: "U" (USA), "E" (Europe), "J" ("Japan"), "all" (separate images for all supported regions)
 
 

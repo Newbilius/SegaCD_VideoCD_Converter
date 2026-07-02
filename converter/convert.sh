@@ -10,7 +10,7 @@ Required:
   --file <file>       Input video file
 
 Optional:
-  --fps <number>          Frames per second (default: 10)
+  --fps <number>          Frames per second (default: 8)
   --region <value>        Region: U, J, E, all (default: U)
   --dithering <value>    Dithering mode (default: 2x2)
 
@@ -26,7 +26,7 @@ EOF
 
 # Default values
 file=""
-fps=10
+fps=8
 region="U"
 dithering="2x2"
 
