@@ -1,0 +1,178 @@
+#!/usr/bin/perl
+###############################################################################
+# Copyright (c) 2011 by bgvanbur
+#
+# This program is free software; you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published by the
+# Free Software Foundation; either version 2 of the License, or (at your
+# option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along
+# with this program; if not, write to the Free Software Foundation, Inc.,
+# 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+###############################################################################
+
+use strict;
+use warnings;
+
+# asmx-bgv only parameters: -pu1 -pa0 -u -n 
+# kept seperated for now in case others are using different assemblers
+my $cmd68k = 'asmx -C 68000 -b 0 -e';
+my $cmdz80 = 'asmx -C z80 -b 0 -e';
+
+my $z80 = 0;
+my $verbosity = 2;
+my $options = '';
+my $warnings = 1;
+
+my $asm = 'asmx';
+
+my @args;
+foreach my $arg (@ARGV) {
+    if ( $arg =~ m/^-(68k|68000)$/i ) {
+	$z80 = 0;
+    } elsif ( $arg =~ m/^-z80$/i ) {
+	$z80 = 1;
+    } elsif ( $arg =~ m/^-vasm$/i ) {
+	$asm = 'vasm';
+    } elsif ( $arg =~ m/^-vasm_?unopt$/i ) {
+	$asm = 'vasm_unopt';
+    } elsif ( $arg =~ m/^-asm68k_?wine$/i ) {
+	$asm = 'asm68k_wine';
+    } elsif ( $arg =~ m/^-asm68k_?wine_?opt$/i ) {
+	$asm = 'asm68k_wine_opt';
+    } elsif ( $arg =~ m/^-asmx$/i ) {
+	$asm = 'asmx';
+    } elsif ( $arg =~ m/^-v=(\d+)$/i ) {
+	$verbosity = $1;
+    } elsif ( $arg =~ m/^-options=(.*)$/i ) {
+	$options .= ' '.$1;
+    } elsif ( $arg =~ m/^-nowarnings$/i ) {
+	$warnings = 0;
+    } else {
+	push @args, $arg;
+    }
+}
+
+if ( $warnings ) {
+    $cmd68k .= " -w";
+    $cmdz80 .= " -w";
+}
+
+if ( $asm eq 'asmx' ) {
+    if ( $#args == 1 ) {
+	my $asm = $args[0];
+	my $bin = $args[1];
+	$cmd68k .= " $options -o $bin -- $asm";
+	$cmdz80 .= " $options -o $bin -- $asm";
+    } elsif ( $#args == 2 ) {
+	my $asm = $args[0];
+	my $bin = $args[1];
+	my $lst = $args[2];
+	$cmd68k .= " $options -l $lst -o $bin -- $asm";
+	$cmdz80 .= " $options -l $lst -o $bin -- $asm";
+    } else {
+	&Help();
+    }
+} elsif ( $asm eq 'vasm' ) {
+    if ( $#args == 1 ) {
+	my $asm = $args[0];
+	my $bin = $args[1];
+	$cmd68k = "vasmm68k_mot -quiet -Fbin -m68000 $options -o $bin $asm";
+	$cmdz80 = "vasmz80_oldstyle -quiet -Fbin $options -o $bin $asm";
+    } elsif ( $#args == 2 ) {
+	my $asm = $args[0];
+	my $bin = $args[1];
+	my $lst = $args[2];
+	$cmd68k = "vasmm68k_mot -quiet -Fbin -m68000 $options -o $bin $asm -L $lst";
+	$cmdz80 = "vasmz80_oldstyle -quiet -Fbin $options -o $bin $asm -L $lst";
+    }
+} elsif ( $asm eq 'vasm_unopt' ) {
+    if ( $#args == 1 ) {
+	my $asm = $args[0];
+	my $bin = $args[1];
+	$cmd68k = "vasmm68k_mot -quiet -Fbin -m68000 -no-opt $options -o $bin $asm";
+	$cmdz80 = "vasmz80_oldstyle -quiet -Fbin $options -o $bin $asm";
+    } elsif ( $#args == 2 ) {
+	my $asm = $args[0];
+	my $bin = $args[1];
+	my $lst = $args[2];
+	$cmd68k = "vasmm68k_mot -quiet -Fbin -m68000 -no-opt $options -o $bin $asm -L $lst";
+	$cmdz80 = "vasmz80_oldstyle -quiet -Fbin $options -o $bin $asm -L $lst";
+    }
+} elsif ( $asm eq 'asm68k_wine' ) {
+    if ( $#args == 1 ) {
+	my $asm = $args[0];
+	my $bin = $args[1];
+	$cmd68k = "wine `which asm68k.exe` /q /k /p /o w+ $asm, $bin";
+    } elsif ( $#args == 2 ) {
+	my $asm = $args[0];
+	my $bin = $args[1];
+	my $lst = $args[2];
+	$cmd68k = "wine `which asm68k.exe` /q /k /p /o w+ $asm, $bin, asm68k.sym, $lst";
+    }
+    $cmdz80 = "";
+} elsif ( $asm eq 'asm68k_wine_opt' ) {
+    if ( $#args == 1 ) {
+	my $asm = $args[0];
+	my $bin = $args[1];
+	$cmd68k = "wine `which asm68k.exe` /q /k /p /o w+ /o op+ /o os+ /o ow+ /o oz+ $asm, $bin";
+    } elsif ( $#args == 2 ) {
+	my $asm = $args[0];
+	my $bin = $args[1];
+	my $lst = $args[2];
+	$cmd68k = "wine `which asm68k.exe` /q /k /p /o w+ /o op+ /o os+ /o ow+ /o oz+ $asm, $bin, asm68k.sym, $lst";
+    }
+    $cmdz80 = "";
+}
+
+my $cmd = $z80 ? $cmdz80 : $cmd68k;
+
+# only need to filter STDERR if low verbosity
+if ( $verbosity < 2 ) {
+    # TODO not sure how portable 2>&1 is though...
+    # TODO can be avoided by not setting verbosity
+    $cmd .= ' 2>&1';
+}
+
+if ( ! open( CMD, "$cmd |" ) ) {
+    die "scdasm could not run command: $cmd\n";
+}
+
+while ( my $line = <CMD> ) {
+    # remove empty lines
+    # remove Pass 1 and Pass 2 lines
+    # remove 0 Total Error(s) lines
+    if ( $verbosity >= 2 ||
+	 $line !~ m/^(\s*|\s*Pass\s*[12]\s*|\s*0+\s*Total\s*Error\(s\)\s*)$/ ) {
+	print $line;
+    }
+}
+
+close CMD;
+
+sub Help {
+    die '
+scdasm [options] <asmfile> <binfile> [lstfile]
+
+[description]
+  wrapper script for assembling 68k code
+
+[options]
+  -68k                 specify 68k assembling (default)
+  -z80                 specify z80 assembling
+  -v=<#>               specify verbosity
+  -options=<options>   options to send to assembler
+  -nowarnings          disable assembler warnings
+
+  -vasm                use vasm (vasmm68k_mot or vasmz80_oldstyle)
+  -vasmunopt           use vasm unopt (vasmm68k_mot or vasmz80_oldstyle)
+  -asm68kwine          use asm68k under wine
+
+';
+}
