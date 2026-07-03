@@ -6,4 +6,4 @@ Script that convert almost any video file into an ISO+CUE image for SegaCD/MegaC
 
 - [Documentation in English](README_EN.md)
 - [Документация на русском](README_RU.md)
-- [Примеры видео в видео образов диска/ Examples of video ISO](/examples/)
+- [Примеры видео-образов дисков / Examples of video ISO](/examples/)
