@@ -39,6 +39,7 @@ my @codebook32Offsets = (0, 2, 8, 10, 16, 18, 24, 26);
 my @codebook16Offsets = (0 .. 3, 8 .. 11, 16 .. 19, 24 .. 27);
 my $budgetPlan;
 my $allowBudgetOverrun = 0;
+my $twoPalettes = 0;
 
 # parse args
 foreach my $arg (@ARGV) {
@@ -50,6 +51,8 @@ foreach my $arg (@ARGV) {
 	open($budgetPlan, '<', $1) or die "Cannot open read plan $1: $!\n";
     } elsif ( $arg eq '-allowbudgetoverrun' ) {
 	$allowBudgetOverrun = 1;
+    } elsif ( $arg eq '-palettes=2' ) {
+	$twoPalettes = 1;
     } elsif ( -e $arg ) {
 	push @tileDataFiles, $arg;
     } else {
@@ -280,13 +283,22 @@ foreach my $tileDataFile (@tileDataFiles) {
 	my $limit = int($burstBytes - $debt - $reserve);
 	$limit = 16384 if $limit > 16384;
 	if ( $frameSize > $limit ) {
-	    my $distance = PaletteDistances("paldata$tileDataFile");
+	    my @distances = PaletteDistances("paldata$tileDataFile", $twoPalettes ? 2 : 1);
+	    my @banks;
+	    if ( $twoPalettes ) {
+		my $path = "palmap$tileDataFile";
+		open(my $map, '<:raw', $path) or die "Cannot open $path: $!\n";
+		read($map, my $data, $flagsSize) == $flagsSize or die "Invalid palette map: $path\n";
+		@banks = map { my $byte = $_; map { ($byte >> $_) & 3 } (6, 4, 2, 0) } unpack('C*', $data);
+		die "Invalid bank number in $path\n" if grep { $_ > 1 } @banks;
+	    }
 	    my @choices;
 	    if ( $frameIndex > 1 ) {
 		foreach my $index (sort { $a <=> $b } keys %tiles) {
 		    my $saving = length($tiles{$index}{'data'});
 		    next unless $saving;
 		    my $old = substr($tileDataLast2, $index, 32);
+		    my $distance = $distances[$banks[$index / 32] // 0];
 		    my $error = TileError(substr($tileData, $index, 32), $old, $distance);
 		    # RMS error of at most one step per RGB channel on the 3-bit VDP.
 		    push @choices, [$error / $saving, $index, $old] if $error <= 192;
@@ -302,11 +314,13 @@ foreach my $tileDataFile (@tileDataFiles) {
 	    }
 	    if ( $frameSize > $limit && $codebook32Size ) {
 		my $vectors = BuildVectorLookup($codebook32Data);
-		my %nearby;
+		my @nearby = map { {} } @distances;
 		foreach my $index (sort { $a <=> $b } keys %tiles) {
 		    last if $frameSize <= $limit;
 		    next unless length($tiles{$index}{'data'}) == 32;
-		    my ($encoded, $decoded) = ApproximateTile($tiles{$index}{'data'}, $vectors, $distance, \%nearby);
+		    my $bank = $banks[$index / 32] // 0;
+		    my ($encoded, $decoded) = ApproximateTile(
+			$tiles{$index}{'data'}, $vectors, $distances[$bank], $nearby[$bank]);
 		    next unless defined $encoded;
 		    $tiles{$index}{'data'} = $encoded;
 		    substr($tileData, $index, 32, $decoded);
@@ -402,19 +416,23 @@ if ( $budgetPlan ) {
 }
 
 sub PaletteDistances {
-    my ($path) = @_;
+    my ($path, $count) = @_;
     open(my $palette, '<:raw', $path) or die "Cannot open $path: $!\n";
-    read($palette, my $data, 32) == 32 or die "Invalid palette: $path\n";
-    my @colors = unpack('n16', $data);
-    return [map {
-	my $color = $_;
-	[map {
-	    my $other = $_;
-	    my $error = 0;
-	    $error += ((($color >> $_) & 7) - (($other >> $_) & 7)) ** 2 for (1, 5, 9);
-	    $error;
+    my @distances;
+    for (1 .. $count) {
+	read($palette, my $data, 32) == 32 or die "Invalid palette: $path\n";
+	my @colors = unpack('n16', $data);
+	push @distances, [map {
+	    my $color = $_;
+	    [map {
+		my $other = $_;
+		my $error = 0;
+		$error += ((($color >> $_) & 7) - (($other >> $_) & 7)) ** 2 for (1, 5, 9);
+		$error;
+	    } @colors];
 	} @colors];
-    } @colors];
+    }
+    return @distances;
 }
 
 sub TileError {
@@ -492,6 +510,7 @@ scdcinepakencodeframe [options] <tiledatafiles...>
   -codebooksfill  fill the codebooks so always have 256 entries
   -tilesglob=<pattern>  read matching tile files in filename order
   -budgetplan=<file>  bound packed Sega CD frames using a mux read plan
+  -palettes=2  use the bank map when estimating color error
   -allowbudgetoverrun  continue if the playback budget cannot be met
 ';
 }

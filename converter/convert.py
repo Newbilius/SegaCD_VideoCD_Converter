@@ -88,18 +88,23 @@ def init_frame_worker(env):
     os.environ.setdefault("MAGICK_THREAD_LIMIT", "1")
 
 
-def prepare_frame(frame, dithering):
-    from scdimg2tile import encode_video_frame
-    from scdimgvdppalette import VdpPalette, img_extract_colors, palette_options, set_dither
+def prepare_frame(frame, dithering, palettes=1):
+    if palettes == 2:
+        from cinepak_palettes import encode_two_palette_frame
 
-    palette = VdpPalette()
-    palette.set_palette_count(512 / palette.get_colors_per_palette())
-    opts = palette_options()
-    opts["color_count_max"] = palette.get_colors_per_palette()
-    set_dither(opts, dithering)
+        tiles, colors, palette_map = encode_two_palette_frame(frame, dithering)
+        frame.with_name(f"palmap{frame.name}.bin").write_bytes(palette_map)
+    else:
+        from scdimg2tile import encode_video_frame
+        from scdimgvdppalette import VdpPalette, img_extract_colors, palette_options, set_dither
 
-    with img_extract_colors(str(frame), palette, opts, verbose=False) as img:
-        tiles, colors = encode_video_frame(img)
+        palette = VdpPalette()
+        palette.set_palette_count(512 / palette.get_colors_per_palette())
+        opts = palette_options()
+        opts["color_count_max"] = palette.get_colors_per_palette()
+        set_dither(opts, dithering)
+        with img_extract_colors(str(frame), palette, opts, verbose=False) as img:
+            tiles, colors = encode_video_frame(img)
     frame.with_suffix(".png.bin").write_bytes(tiles)
     frame.with_name(f"paldata{frame.name}.bin").write_bytes(colors or bytes(32))
 
@@ -142,6 +147,9 @@ def encode_movie(args, work, cd, ffmpeg, perl, pcm_args, run, env):
         f"-width={width}", f"-height={height}", *pcm_args,
     )
     frame_encoder = [perl, work / "scdcinepakencodeframe", "-tilesglob=image*.png.bin"]
+    if args.palettes == 2:
+        mux += ("-palettes=2",)
+        frame_encoder.append("-palettes=2")
     if smooth:
         with (attempt / "read-plan.txt").open("wb") as stream:
             run(*mux, "-readplan", "-cinepaktiledatas=image*.png", stdout=stream, cwd=attempt)
@@ -153,11 +161,11 @@ def encode_movie(args, work, cd, ffmpeg, perl, pcm_args, run, env):
             max_workers=min(8, cpu_count, len(frames)),
             initializer=init_frame_worker, initargs=(env,),
         ) as workers:
-            prepare = partial(prepare_frame, dithering=dither)
+            prepare = partial(prepare_frame, dithering=dither, palettes=args.palettes)
             for _ in workers.map(prepare, frames):
                 pass
         if smooth:
-            stabilize_palettes(frames)
+            stabilize_palettes(frames, args.palettes)
 
         # Reserve strict mode for attempts with another dithering option available.
         can_retry = i + 1 < len(dithers)
@@ -236,6 +244,8 @@ def main():
     parser.add_argument("--region", choices=("U", "J", "E", "all"), default="U")
     parser.add_argument("--dithering", choices=("none", "r", "fs", "2x2", "4x2", "4x4"),
                         help="force a dither mode (smooth tries 2x2, then none by default)")
+    parser.add_argument("--palettes", type=int, choices=(1, 2), default=1,
+                        help="usable palettes per frame, one per 8x8 tile (default: 1)")
     parser.add_argument("--size", type=frame_size, help="force tile-aligned frame size, e.g. 192x144")
     parser.add_argument("--playback", choices=("smooth", "legacy"), default="smooth",
                         help="use CD and frame size budgets (default: smooth)")

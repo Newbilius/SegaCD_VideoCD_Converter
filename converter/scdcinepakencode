@@ -23,6 +23,7 @@
 
 use strict;
 use warnings;
+use File::Basename qw(basename);
 
 if ( $#ARGV < 0 ) {
     &Help();
@@ -61,6 +62,7 @@ my $paldatasString = 'paldata*.bin';
 my $palmapsString = 'palmap*.bin';
 my $cinepaktiledatasString = 'cinepaktiledata*.bin';
 my $readPlan = 0;
+my $twoPalettes = 0;
 my @readPlanRows;
 
 # parse args
@@ -101,6 +103,8 @@ foreach my $arg (@ARGV) {
 	$isEcco32x = 1;
     } elsif ( $arg eq '-readplan' ) {
 	$readPlan = 1;
+    } elsif ( $arg eq '-palettes=2' ) {
+	$twoPalettes = 1;
     } else {
 	print STDERR "\nCould not parse argument: $arg\n";
 	&Help();
@@ -196,6 +200,20 @@ if ( $customEncodingFile ne '' ) {
     my @cinepaktiledatas = sort <${cinepaktiledatasString}>;
     my $paldatasCount = $#paldatas+1;
     my $palmapsCount = $#palmaps+1;
+    if ( $twoPalettes && !$readPlan ) {
+	my $frameCount = scalar @cinepaktiledatas;
+	die "Two-palette mode requires one palette and map per frame\n"
+	    unless $frameCount && !$singlePalette &&
+		$paldatasCount == $frameCount && $palmapsCount == $frameCount;
+	for my $i ( 0 .. $#paldatas ) {
+	    my $palname = basename($paldatas[$i]);
+	    my $mapname = basename($palmaps[$i]);
+	    $palname =~ s/^paldata//;
+	    $mapname =~ s/^palmap//;
+	    die "Palette and map have different frame names: $paldatas[$i], $palmaps[$i]\n"
+		unless $palname eq $mapname;
+	}
+    }
     for ( my $i = 0; $i <= $#cinepaktiledatas; $i++ ) {
 	if ( $singlePalette ) {
 	    &AddImgFrame($cinepakFrameDuration,$singlePalette,'',$cinepaktiledatas[$i]);
@@ -353,7 +371,20 @@ sub AddImgFrame {
 	if ( $addFrame ) {
 	    my $imgPaletteSize = -s $imgPalette;
 	    my $imgPaletteCount = $imgPaletteSize >> 5;
-	    my $imgPaletteMapSize = $imgPaletteCount > 1 ? -s $imgPaletteMap : 0;
+	    my $expectedMapSize = 4 * int( ( $cinepakWidth/8 * $cinepakHeight/8 + 15 ) / 16 );
+	    my $imgPaletteMapSize = 0;
+	    if ( $imgPaletteCount > 1 ) {
+		$imgPaletteMapSize = -s $imgPaletteMap;
+	    }
+	    if ( $twoPalettes ) {
+		die "Expected two palettes in $imgPalette\n" unless $imgPaletteSize == 64;
+		die "Expected a $expectedMapSize byte palette map for $imgPalette\n"
+		    unless defined $imgPaletteMapSize && $imgPaletteMapSize == $expectedMapSize;
+		open(my $map, '<:raw', $imgPaletteMap) or die "Cannot open $imgPaletteMap: $!\n";
+		read($map, my $data, $expectedMapSize) == $expectedMapSize
+		    or die "Cannot read palette map $imgPaletteMap\n";
+		die "Invalid bank number in $imgPaletteMap\n" if grep { $_ & 0xAA } unpack('C*', $data);
+	    }
 	    my $imgMapSize = 32 * $cinepakWidth/8 * $cinepakHeight/8;
 	    my $cinepakForceAtLeastTwoPalettesThisImage = 0;
 	    if ( $cinepakForceAtLeastTwoPalettes &&
@@ -361,7 +392,7 @@ sub AddImgFrame {
 		$cinepakForceAtLeastTwoPalettesThisImage = 1;
 		$imgPaletteCount = 2;
 		$imgPaletteSize = 2*32;
-		$imgPaletteMapSize = 4 * int( ( $cinepakWidth/8 * $cinepakHeight/8 + 15 ) / 16 );
+		$imgPaletteMapSize = $expectedMapSize;
 	    }
 	    $cinepakSampleTable .= 
 		"ImgEntry${imgFrameIndex}:\n".
@@ -471,6 +502,7 @@ scdcinepakencode [options] > <ASMFILE>
                            (defaults to paldata*.bin)
   -palmaps=<expr>          file expr for palette map files
                            (defaults to palmap*.bin)
+  -palettes=2              require two palettes and a matching bank map per frame
   -cinepaktiledatas=<expr> file expr for cinepak tile data files
                            (defaults to cinepaktiledata*.bin)
   -readplan               output video timestamps and preceding PCM sizes

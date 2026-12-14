@@ -125,6 +125,19 @@ def ordered_dither_tile(fmt):
     return None
 
 
+def apply_ordered_dither(arr, mode):
+    tile = ordered_dither_tile(mode)
+    height, width = arr.shape[:2]
+    th, tw = tile.shape
+    ys = numpy.arange(height) % th
+    xs = numpy.arange(width) % tw
+    field = tile[numpy.ix_(ys, xs)].astype(numpy.float64) / 2048.0
+    rgb = arr.astype(numpy.float64) / 255.0
+    rgb += field[:, :, None]
+    numpy.clip(rgb, 0.0, 1.0, out=rgb)
+    return numpy.clip(numpy.round(rgb * 255.0), 0, 255).astype(numpy.uint8)
+
+
 ###############################################################################
 # VdpPalette: inlined subset of SCDTools::Palette used by this tool
 ###############################################################################
@@ -584,17 +597,8 @@ def img_extract_colors(img_file, palette, opts, verbose=True):
             center_extent(img_original, width_new, height_new)
 
     if dither_ordered != '':
-        tile = ordered_dither_tile(dither_ordered)
         arr = numpy.array(img_original)
-        height, width = arr.shape[:2]
-        th, tw = tile.shape
-        ys = numpy.arange(height) % th
-        xs = numpy.arange(width) % tw
-        field = tile[numpy.ix_(ys, xs)].astype(numpy.float64) / 2048.0
-        rgb = arr[:, :, :3].astype(numpy.float64) / 255.0
-        rgb += field[:, :, None]
-        numpy.clip(rgb, 0.0, 1.0, out=rgb)
-        arr[:, :, :3] = numpy.clip(numpy.round(rgb * 255.0), 0, 255).astype(numpy.uint8)
+        arr[:, :, :3] = apply_ordered_dither(arr[:, :, :3], dither_ordered)
         img_original = Image.from_array(arr)
 
     img = img_original.clone()

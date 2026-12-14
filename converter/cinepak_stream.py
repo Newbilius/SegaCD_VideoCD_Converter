@@ -13,57 +13,76 @@ MAX_FRAME_BYTES = 16 * 1024
 BURST_BYTES = 48 * 1024
 
 
-def stabilize_palettes(frames):
-    """Keep palette indices aligned with the previous frame in each video bank."""
+def align_palette(colors, pixels, old_colors, old_used, old_pixels):
     import numpy as np
 
-    banks = [None, None]
+    used = set(np.unique(pixels)) - {0}
+    slots_by_color = {old_colors[slot]: slot for slot in old_used}
+    mapping = {0: 0}
+    for slot in sorted(used):
+        if colors[slot] in slots_by_color:
+            mapping[slot] = slots_by_color[colors[slot]]
+
+    free = set(range(1, 16)).difference(mapping.values())
+    unassigned = used - mapping.keys()
+    if unassigned:
+        # For new colors prefer indices already used at the same positions.
+        counts = np.bincount((pixels * 16 + old_pixels).ravel(), minlength=256)
+        choices = sorted(
+            (-counts[slot * 16 + dest], slot, dest)
+            for slot in unassigned for dest in free
+        )
+        for _, slot, dest in choices:
+            if slot in unassigned and dest in free:
+                mapping[slot] = dest
+                unassigned.remove(slot)
+                free.remove(dest)
+
+    new_colors = [0] * 16
+    lookup = np.zeros(16, dtype=np.uint8)
+    for slot, dest in mapping.items():
+        lookup[slot] = dest
+        new_colors[dest] = colors[slot]
+    return new_colors, set(mapping.values()) - {0}, lookup[pixels]
+
+
+def stabilize_palettes(frames, palette_count=1):
+    """Keep each palette's indices aligned across its video buffer."""
+    import numpy as np
+
+    buffers = [None, None]
     for index, frame in enumerate(frames):
         tile_path = frame.with_suffix(".png.bin")
         palette_path = frame.with_name(f"paldata{frame.name}.bin")
-        palette = palette_path.read_bytes()
         packed = np.frombuffer(tile_path.read_bytes(), dtype=np.uint8)
         pixels = np.empty(packed.size * 2, dtype=np.uint8)
         pixels[::2], pixels[1::2] = packed >> 4, packed & 15
-        colors = struct.unpack(">16H", palette)
-        used = set(np.unique(pixels)) - {0}
-        bank = index % 2
-        reference = banks[bank] or banks[1 - bank]
-        if reference is None:
-            banks[bank] = colors, used, pixels
-            continue
+        pixels = pixels.reshape(-1, 64)
+        colors = list(struct.iter_unpack(">16H", palette_path.read_bytes()))
+        banks = np.zeros(len(pixels), dtype=np.uint8)
+        if palette_count == 2:
+            palette_map = frame.with_name(f"palmap{frame.name}.bin").read_bytes()
+            packed_map = np.frombuffer(palette_map, dtype=np.uint8)
+            banks = ((packed_map[:, None] >> [6, 4, 2, 0]) & 3).ravel()[:len(pixels)]
 
-        old_colors, old_used, old_pixels = reference
-        slots_by_color = {old_colors[slot]: slot for slot in old_used}
-        mapping = {0: 0}
-        for slot in sorted(used):
-            if colors[slot] in slots_by_color:
-                mapping[slot] = slots_by_color[colors[slot]]
-
-        free = set(range(1, 16)).difference(mapping.values())
-        unassigned = used - mapping.keys()
-        if unassigned:
-            # For new colors prefer indices already used at the same positions.
-            counts = np.bincount(pixels * 16 + old_pixels, minlength=256)
-            choices = sorted(
-                (-counts[slot * 16 + dest], slot, dest)
-                for slot in unassigned for dest in free
+        buffer = index % 2
+        reference = buffers[buffer] or buffers[1 - buffer]
+        used = []
+        for bank in range(palette_count):
+            selected = banks == bank
+            if reference is None or not selected.any():
+                used.append(set(np.unique(pixels[selected])) - {0})
+                continue
+            old_colors, old_used, old_pixels = reference
+            colors[bank], bank_used, pixels[selected] = align_palette(
+                colors[bank], pixels[selected], old_colors[bank], old_used[bank], old_pixels[selected],
             )
-            for _, slot, dest in choices:
-                if slot in unassigned and dest in free:
-                    mapping[slot] = dest
-                    unassigned.remove(slot)
-                    free.remove(dest)
-
-        new_colors = [0] * 16
-        lookup = np.zeros(16, dtype=np.uint8)
-        for slot, dest in mapping.items():
-            lookup[slot] = dest
-            new_colors[dest] = colors[slot]
-        remapped = lookup[pixels]
-        tile_path.write_bytes(((remapped[::2] << 4) | remapped[1::2]).tobytes())
-        palette_path.write_bytes(struct.pack(">16H", *new_colors))
-        banks[bank] = new_colors, set(mapping.values()) - {0}, remapped
+            used.append(bank_used)
+        if reference is not None:
+            flat = pixels.ravel()
+            tile_path.write_bytes(((flat[::2] << 4) | flat[1::2]).tobytes())
+            palette_path.write_bytes(b"".join(struct.pack(">16H", *bank) for bank in colors))
+        buffers[buffer] = colors, used, pixels
 
 
 def sector_start(offset):
