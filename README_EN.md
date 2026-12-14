@@ -1,10 +1,10 @@
 # SegaCD Cinepack Video CD Converter
 
-This script takes a video in any format supported by FFMPEG, converts it to the Cinepak format for Sega CD / Mega-CD, and then builds a CUE+BIN disc image containing the converted video and a player application. When inserted into a console, the player starts automatically. No playback controls (rewind, pause, etc.) are currently implemented. When playback reaches the end of the video, it freezes on the last frame.
+This script takes a video in any format supported by FFMPEG, converts it to the Cinepak format for Sega CD / Mega-CD, and then builds a CUE+BIN disc image containing the converted video and a player application. When inserted into a console, the player starts automatically. Press **A**, **B**, **C**, or **Start** on the first controller to pause audio and video. Press any of those buttons again to resume from the same point. The player holds the last frame when the video ends.
 
 ## Limitations
 
-Only 4:3 aspect ratio is supported. Maximum video length is 3 minutes and 40 seconds. In theory, the player should be able to play longer videos, but for some reason it consistently freezes at this point.
+Only 4:3 aspect ratio is supported.
 
 The output video resolution is 256×192 with 15 colors per frame. Each frame can use its own palette, allowing the video to utilize the full color range available on the Sega Mega Drive / Sega Genesis. Sound - mono, 8 bit, sampling frequency 16276.
 

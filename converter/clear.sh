@@ -15,6 +15,8 @@ rm -f VIDEO.ASM
 rm -f VIDEO.CIN
 
 rm -f make_cd/VIDEO.CIN
+rm -f make_cd/IP.LST
+rm -f make_cd/IP.BIN
 rm -f make_cd/SP.LST
 rm -f make_cd/SP.BIN
 rm -f make_cd/SCDMAKE.INC

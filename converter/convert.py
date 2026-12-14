@@ -14,7 +14,7 @@ import tempfile
 
 SOURCE = Path(__file__).resolve().parent
 CD_FILES = (
-    "SCDMAKE.CFG", "SP.ASM", "IP.BIN", "MAINPLAY.BIN", "SUBPLAY.BIN",
+    "SCDMAKE.CFG", "SP.ASM", "IP.ASM", "MAINPLAY.BIN", "SUBPLAY.BIN",
     "scdasm", "scdmake",
     "scdmake_us_prop.bin", "scdmake_us_pad.bin",
     "scdmake_jp_prop.bin", "scdmake_jp_pad.bin",
