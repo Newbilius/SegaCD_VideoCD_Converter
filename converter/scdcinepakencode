@@ -134,6 +134,7 @@ if ( $pcmFile ne '' ) {
 # empty pcm file means no audio
 if ( $pcmFileSize > 0 ) {
     open( PCM, '<'.$pcmFile ) or die "Cannot read $pcmFile\n";
+    binmode PCM;
 
     for ( my $pcmFileIndex = 0; $pcmFileIndex < $pcmFileSize; $pcmFileIndex += $pcmFrameSize ) {
 	my $pcmFrameSizeCurrent = $pcmFileSize - $pcmFileIndex;
@@ -151,6 +152,7 @@ if ( $pcmFileSize > 0 ) {
 	push @pcmFrameFiles, $pcmFrameFile;
 
 	open( PCMFRAME, '>'.$pcmFrameFile ) or die "Cannot write $pcmFrameFile\n";
+	binmode PCMFRAME;
 	print PCMFRAME $pcmFrameData;
 	close PCMFRAME;
     }
@@ -312,6 +314,7 @@ sub AddImgFrame {
 		    # ensure image map is all zeros
 		    # (zero codebook sizes, method map all zeros)
 		    if ( open( MAP, $imgMap ) ) {
+			binmode MAP;
 			my $imgMapSize = -s $imgMap;
 			my $imgMapData = '';
 			if ( read(MAP,$imgMapData,$imgMapSize) == $imgMapSize ) {
@@ -389,7 +392,9 @@ sub CompareFiles {
 	my $file1Size = -s $file1;
 	if ( $file0Size == $file1Size ) {
 	    if ( open(FILE0,$file0) ) {
+		binmode FILE0;
 		if ( open(FILE1,$file1) ) {
+		    binmode FILE1;
 		    my $file0Data = '';
 		    my $file1Data = '';
 		    if ( read(FILE0,$file0Data,$file0Size) == $file0Size &&

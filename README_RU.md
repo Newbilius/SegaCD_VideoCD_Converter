@@ -10,9 +10,32 @@
 
 ## Настройка окружения
 
-Скрипт тестировался только под Linux!
+### Нативный запуск в Windows
 
-### Зависимости из репозитория ОС
+Из PowerShell в корне проекта:
+
+```powershell
+.\converter\convert.ps1 --file "C:\Видео\мой ролик.mp4" --output-dir ".\results"
+```
+
+Для запуска нужны 64-битные Python 3 с пакетами `numpy` и `Wand`, FFmpeg с
+`ffprobe.exe`, Strawberry Perl, DLL-версия ImageMagick и собранный для Windows
+`asmx.exe`. Установите пакеты Python командой `python -m pip install numpy Wand`.
+Добавьте FFmpeg, Perl и ASMX в `PATH`. Если Wand не находит ImageMagick,
+задайте `MAGICK_HOME` с путём к каталогу, содержащему DLL.
+
+Для локальной установки в проекте скрипты также распознают Python-окружение
+`.windows-tools\venv`, Strawberry Perl в `.windows-tools\strawberry`,
+ImageMagick в `.windows-tools\imagemagick` и `asmx.exe` в
+`.windows-tools\bin`. FFmpeg и ffprobe должны быть доступны в `PATH`.
+
+Параметры `--fps`, `--region` и `--dithering` совпадают с параметрами
+Linux-скрипта. Если не передать `--output-dir`, файлы ISO и CUE появятся
+в текущем каталоге. Существующие образы с теми же именами защищены от перезаписи.
+
+### Linux
+
+#### Зависимости из репозитория ОС
 
 Для запуска скрипта необходимо установить
 - perl
@@ -23,13 +46,14 @@
 - perlmagick
 - ffmpeg
 - parallel
+- bc
 
 Пример установки под Ubuntu:
 ```bash
-apt install perl python3 python3-numpy python3-wand imagemagick perlmagick ffmpeg parallel
+apt install perl python3 python3-numpy python3-wand imagemagick perlmagick ffmpeg parallel bc
 ```
 
-### Компилятор ASMX
+#### Компилятор ASMX
 
 Для сборки диска понадобится компилятор [ASMX](https://github.com/db-electronics/asmx). Соберите его командой "make" и поместите собранный бинарь "asmx" в /usr/local/bin
 

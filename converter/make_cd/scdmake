@@ -34,6 +34,7 @@
 use strict;
 use warnings;
 use Carp ();
+use POSIX qw(strftime);
 # for more verbose warnings and such
 local $SIG{__WARN__} = \&Carp::cluck;
 
@@ -268,9 +269,8 @@ if ( -e $cfg ) {
 }
 
 # PVD date format
-# TODO get date in perl...
 if ( $date eq '' ) {
-    chomp($date = (`date -u +%Y%m%d%H%M%S00`)[0]);
+    $date = strftime('%Y%m%d%H%M%S00', gmtime());
 }
 
 # extent entry date format
@@ -288,18 +288,14 @@ my $dateExtent = chr($year-1900).chr($month).chr($day).chr($hour).chr($min).chr(
 # rebuild full should not build anything, directly start into calling scdmake
 # recursively for each country
 if ( $scdcountryAllRequiresFullRebuild ) {
-    # pass date so they all have the same date
-    my $args = " -date=$date ";
-    # pass verbosity if passed on command line
-    if ( $verbositySetCommandLine ) {
-	$args .= " -v=$verbosity ";
+    my @args = ("-date=$date");
+    push @args, "-v=$verbosity" if $verbositySetCommandLine;
+    foreach my $region ( ['U', 'US'], ['J', 'JP'], ['E', 'EU'] ) {
+	my ($country, $suffix) = @$region;
+	print "Calling scdmake -country=$country ...\n";
+	system { $^X } $^X, $0, "-country=$country", "-outprefixsuffix=_$suffix", @args;
+	die "scdmake failed for region $country (status $?)\n" if $? != 0;
     }
-    print "Calling scdmake -country=U ...\n";
-    system("scdmake -country=U -outprefixsuffix=_US $args");
-    print "Calling scdmake -country=J ...\n";
-    system("scdmake -country=J -outprefixsuffix=_JP $args");
-    print "Calling scdmake -country=E ...\n";
-    system("scdmake -country=E -outprefixsuffix=_EU $args");
     exit;
 }
 
@@ -483,11 +479,14 @@ if ( $#scdmakeinc >= 0 ) {
 }
 
 # now that SCDMAKE.INC made, can assemble IP and SP
-if ( $ipassemble ) {
-    system("scdasm -v=$verbosity $ipasm $ipbin $iplst");
-}
-if ( $spassemble ) {
-    system("scdasm -v=$verbosity $spasm $spbin $splst");
+Assemble($ipasm, $ipbin, $iplst) if $ipassemble;
+Assemble($spasm, $spbin, $splst) if $spassemble;
+
+sub Assemble {
+    my @args = ("-v=$verbosity", @_);
+    my @command = -f 'scdasm' ? ($^X, './scdasm', @args) : ('scdasm', @args);
+    system { $command[0] } @command;
+    die "scdasm failed for $_[0] (status $?)\n" if $? != 0;
 }
 
 if ( ! defined $scdipsize ) {

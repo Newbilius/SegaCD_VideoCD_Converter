@@ -40,6 +40,8 @@ my @tileDataFiles;
 foreach my $arg (@ARGV) {
     if ( $arg =~ /^-codebooksfill$/i ) {
 	$codebooksFill = 1;
+    } elsif ( $arg =~ /^-tilesglob=(.+)$/i ) {
+	push @tileDataFiles, sort glob($1);
     } elsif ( -e $arg ) {
 	push @tileDataFiles, $arg;
     } else {
@@ -47,6 +49,8 @@ foreach my $arg (@ARGV) {
 	&Help();
     }
 }
+
+die "No tile data files found\n" unless @tileDataFiles;
 
 foreach my $tileDataFile (@tileDataFiles) {
     my $tileDataFileSize = -s $tileDataFile;
@@ -62,6 +66,7 @@ foreach my $tileDataFile (@tileDataFiles) {
     $tileDataSize = $tileDataFileSize;
 
     open( FRAME, '<'.$tileDataFile ) or die "Could not open $tileDataFile\n";
+    binmode FRAME;
 
     my $tileData = '';
 
@@ -322,6 +327,7 @@ foreach my $tileDataFile (@tileDataFiles) {
     $frameEncoded .= $vectorData;
 
     open( FRAME, '>'.$frameEncodedFile ) or die "Cannot write $frameEncodedFile\n";
+    binmode FRAME;
     print FRAME $frameEncoded;
     close FRAME;
 
@@ -340,5 +346,6 @@ scdcinepakencodeframe [options] <tiledatafiles...>
 
 [options]
   -codebooksfill  fill the codebooks so always have 256 entries
+  -tilesglob=<pattern>  read matching tile files in filename order
 ';
 }

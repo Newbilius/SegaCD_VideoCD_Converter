@@ -10,9 +10,31 @@ The output video resolution is 256×192 with 15 colors per frame. Each frame can
 
 ## Environment Setup
 
-The script has only been tested under Linux.
+### Native Windows
 
-### OS Repository Dependencies
+From PowerShell in the project directory:
+
+```powershell
+.\converter\convert.ps1 --file "C:\Videos\my clip.mp4" --output-dir ".\results"
+```
+
+Install 64-bit Python 3 with `numpy` and `Wand` (`python -m pip install numpy Wand`),
+FFmpeg with `ffprobe.exe`, Strawberry Perl, the DLL build of ImageMagick, and a
+Windows build of `asmx.exe`. Add FFmpeg, Perl, and ASMX to `PATH`. If Wand cannot
+locate ImageMagick, set `MAGICK_HOME` to the directory containing its DLLs.
+
+The scripts also recognize a project-local Python environment at
+`.windows-tools\venv`, Strawberry Perl at `.windows-tools\strawberry`,
+ImageMagick at `.windows-tools\imagemagick`, and `asmx.exe` in
+`.windows-tools\bin`. FFmpeg and ffprobe must be on `PATH`.
+
+The `--fps`, `--region`, and `--dithering` options match the Linux script.
+ISO and CUE files are written to the current directory unless you supply
+`--output-dir`. Existing images with the same names are protected from overwrites.
+
+### Linux
+
+#### OS Repository Dependencies
 
 To run the script, install the following packages:
 - perl
@@ -23,13 +45,14 @@ To run the script, install the following packages:
 - perlmagick
 - ffmpeg
 - parallel
+- bc
 
 Example installation on Ubuntu:
 ```bash
-apt install perl python3 python3-numpy python3-wand imagemagick perlmagick ffmpeg parallel
+apt install perl python3 python3-numpy python3-wand imagemagick perlmagick ffmpeg parallel bc
 ```
 
-### ASMX Compiler
+#### ASMX Compiler
 
 The disc image build process requires the ASMX assembler: [ASMX](https://github.com/db-electronics/asmx). Build it using "make" command and put "asmx" binary to /usr/local/bin
 

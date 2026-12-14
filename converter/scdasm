@@ -19,6 +19,7 @@
 
 use strict;
 use warnings;
+use Text::ParseWords qw(shellwords);
 
 # asmx-bgv only parameters: -pu1 -pa0 -u -n 
 # kept seperated for now in case others are using different assemblers
@@ -62,6 +63,19 @@ foreach my $arg (@ARGV) {
 if ( $warnings ) {
     $cmd68k .= " -w";
     $cmdz80 .= " -w";
+}
+
+if ( $^O eq 'MSWin32' && $asm eq 'asmx' ) {
+    &Help() unless @args == 2 || @args == 3;
+    my ($source, $binary, $listing) = @args;
+    my @command = ('asmx.exe', '-C', ($z80 ? 'z80' : '68000'), '-b', '0', '-e');
+    push @command, '-w' if $warnings;
+    push @command, shellwords($options);
+    push @command, '-l', $listing if defined $listing;
+    push @command, '-o', $binary, '--', $source;
+    system { $command[0] } @command;
+    die "ASMX failed for $source (status $?)\n" if $? != 0;
+    exit 0;
 }
 
 if ( $asm eq 'asmx' ) {
@@ -154,7 +168,7 @@ while ( my $line = <CMD> ) {
     }
 }
 
-close CMD;
+close CMD or die "Assembler failed (status $?)\n";
 
 sub Help {
     die '
