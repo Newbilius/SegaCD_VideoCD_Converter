@@ -2,13 +2,13 @@
 """Build a Sega CD Cinepak disc image using native command-line tools."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
+from functools import partial
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 
 
@@ -70,6 +70,28 @@ def publish_images(images, output_dir):
     return created
 
 
+def init_frame_worker(env):
+    os.environ.update(env)
+    # Parallelize across frames and avoid nested ImageMagick thread pools.
+    os.environ.setdefault("MAGICK_THREAD_LIMIT", "1")
+
+
+def prepare_frame(frame, dithering):
+    from scdimg2tile import encode_video_frame
+    from scdimgvdppalette import VdpPalette, img_extract_colors, palette_options, set_dither
+
+    palette = VdpPalette()
+    palette.set_palette_count(512 / palette.get_colors_per_palette())
+    opts = palette_options()
+    opts["color_count_max"] = palette.get_colors_per_palette()
+    set_dither(opts, dithering)
+
+    with img_extract_colors(str(frame), palette, opts, verbose=False) as img:
+        tiles, colors = encode_video_frame(img)
+    frame.with_suffix(".png.bin").write_bytes(tiles)
+    frame.with_name(f"paldata{frame.name}.bin").write_bytes(colors)
+
+
 def convert(args):
     video = args.file.resolve(strict=True)
     if not video.is_file():
@@ -114,27 +136,18 @@ def convert(args):
             run(tools["perl"], "scdwav2pcm", "pcm.wav", "pcm.pcm")
             pcm_args.append("-pcmfile=pcm.pcm")
 
-        frames = sorted(path.name for path in work.glob("image*.png"))
+        frames = sorted(work.glob("image*.png"))
         if not frames:
             raise ValueError("FFmpeg produced no video frames")
 
         print(f"Preparing {len(frames)} frames", flush=True)
-        python = sys.executable
-        # Keep each invocation below the Windows command-line length limit.
-        for start in range(0, len(frames), 200):
-            run(
-                python, SOURCE / "scdimgvdppalette.py", f"-dither={args.dithering}",
-                *frames[start:start + 200],
-            )
-
-        def convert_tiles(frame):
-            run(
-                python, SOURCE / "scdimg2tile.py", f"scdimgvdppalette_{frame}",
-                f"-bintiles={frame}.bin", f"-binpal=paldata{frame}.bin",
-            )
-
-        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as workers:
-            for _ in workers.map(convert_tiles, frames):
+        cpu_count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+        with ProcessPoolExecutor(
+            max_workers=min(8, cpu_count, len(frames)),
+            initializer=init_frame_worker, initargs=(env,),
+        ) as workers:
+            prepare = partial(prepare_frame, dithering=args.dithering)
+            for _ in workers.map(prepare, frames):
                 pass
 
         print("Encoding Cinepak and building disc images", flush=True)

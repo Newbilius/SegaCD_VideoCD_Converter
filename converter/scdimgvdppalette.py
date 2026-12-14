@@ -57,8 +57,16 @@ except ImportError:
 # via a lookup table so output matches the original.
 _VDP3_LUT = numpy.array(
     [int(255.0 * (v / 255.0)) >> 5 for v in range(256)],
-    dtype=numpy.int64,
+    dtype=numpy.int16,
 )
+
+
+def vdp_color_indices(arr):
+    if arr.ndim == 2 or arr.shape[2] < 3:
+        grey = _VDP3_LUT[arr if arr.ndim == 2 else arr[:, :, 0]]
+        return (grey << 6) | (grey << 3) | grey
+    r, g, b = _VDP3_LUT[arr[:, :, :3]].transpose(2, 0, 1)
+    return (b << 6) | (g << 3) | r
 
 
 def convert_rgb_normalized_to_vdp_color_int(r, g, b):
@@ -408,38 +416,26 @@ class VdpPalette:
 
     def add_colors_from_image(self, img):
         arr = numpy.array(img)
-        if arr.ndim == 2:
-            arr = numpy.stack([arr, arr, arr], axis=-1)
-        channels = arr.shape[2]
-
-        r = arr[:, :, 0].astype(numpy.int64)
-        g = arr[:, :, 1].astype(numpy.int64)
-        b = arr[:, :, 2].astype(numpy.int64)
-
-        if img.alpha_channel and channels >= 4:
-            # The original skips (near-)transparent pixels when tallying colors.
-            # Wand's numpy alpha is 1.0 == opaque, so skip pixels that are
-            # essentially transparent.
-            alpha = arr[:, :, 3].astype(numpy.float64) / 255.0
-            keep = alpha >= 0.05
-        else:
-            keep = numpy.ones(arr.shape[:2], dtype=bool)
-
-        r3 = _VDP3_LUT[r]
-        g3 = _VDP3_LUT[g]
-        b3 = _VDP3_LUT[b]
-        color_int = (b3 << 6) | (g3 << 3) | r3
-
-        flat = color_int[keep].ravel()
-        counts = numpy.bincount(flat, minlength=8 * 8 * 8)
+        indices = vdp_color_indices(arr)
+        if img.alpha_channel and arr.ndim == 3 and arr.shape[2] >= 4:
+            indices = indices[arr[:, :, 3] >= 13]
+        counts = numpy.bincount(indices.ravel(), minlength=512)
 
         # add colors in order of most used to least used (tie-break lower int)
-        order = sorted(range(8 * 8 * 8), key=lambda i: (-int(counts[i]), i))
+        order = numpy.argsort(-counts, kind='stable')
+        known_colors = set(self.colors)
         for color_int_val in order:
             if counts[color_int_val] == 0:
                 break
-            color = convert_vdp_color_int_to_vdp_color(color_int_val)
-            self.get_color_index(color)
+            color = convert_vdp_color_int_to_vdp_color(int(color_int_val))
+            if color in known_colors:
+                continue
+            if (self.magic_pink and color == _CONSTANT_COLOR_PINK) or (
+                self.magic_black and color == _CONSTANT_COLOR_BLACK
+            ):
+                continue
+            # Each color occurs once in the histogram order.
+            self.add_color(color)
 
     def update_palette_image(self):
         # Build a 1-row ImageMagick image whose pixels are the VDP palette
@@ -545,7 +541,7 @@ def center_extent(img, new_width, new_height):
     img.extent(width=new_width, height=new_height, x=x, y=y)
 
 
-def img_extract_colors(img_file, palette, opts):
+def img_extract_colors(img_file, palette, opts, verbose=True):
     resize_width = opts['resize_width']
     resize_height = opts['resize_height']
     resize_keep_aspect = opts['resize_keep_aspect']
@@ -612,24 +608,19 @@ def img_extract_colors(img_file, palette, opts):
 
     colors_length = palette.get_colors_count()
 
-    img_palette = palette.update_palette_image()
-
     if debug:
+        img_palette = palette.update_palette_image()
         f = 'scdimgvdppalette_debugpal0_' + img_file
         print("Writing %s (VDP color palette for original image)" % f)
         img_palette.save(filename=f)
 
     if colors_length > color_count_max:
-        _remap(img, img_palette, dither_vdp)
-
         if debug:
+            _remap(img, img_palette, dither_vdp)
             f = 'scdimgvdppalette_debugimg0_' + img_file
             print("Writing %s (mapped to VDP colors, too many colors for single palette still)" % f)
             img.save(filename=f)
-
-        img_palette = None
-
-        img = img_original.clone()
+            img = img_original.clone()
 
         _quantize(img, color_count_max, treedepth, dither_quantize)
 
@@ -657,7 +648,8 @@ def img_extract_colors(img_file, palette, opts):
 
         colors_length = palette.get_colors_count()
 
-        print("Quantization resulted in %d VDP colors" % colors_length)
+        if verbose:
+            print("Quantization resulted in %d VDP colors" % colors_length)
 
         img_palette = palette.update_palette_image()
 
@@ -668,30 +660,22 @@ def img_extract_colors(img_file, palette, opts):
         palette.output_palette()
 
         img = img_original.clone()
-    elif palette.get_colors_count_read() != palette.get_colors_count():
-        print("Image only has %d VDP colors" % colors_length)
+    else:
+        img_palette = palette.update_palette_image()
+        if verbose and palette.get_colors_count_read() != colors_length:
+            print("Image only has %d VDP colors" % colors_length)
 
-    print(dither_final)
+    if verbose:
+        print(dither_final)
     _remap(img, img_palette, dither_final)
 
     # restore original alpha
     img.composite(img_original, operator='dst_in')
-
-    f = 'scdimgvdppalette_' + img_file
-    if debug:
-        print("Writing %s (original image dithered to quatized colors)" % f)
-    img.save(filename=f)
+    return img
 
 
-def main(argv):
-    palette = VdpPalette()
-
-    if len(argv) < 1:
-        help_and_exit(palette)
-
-    img_files = []
-
-    opts = {
+def palette_options():
+    return {
         'resize_width': 0,
         'resize_height': 0,
         'resize_keep_aspect': 0,
@@ -708,6 +692,23 @@ def main(argv):
         'color_count_max': 0,
     }
 
+
+def set_dither(opts, mode):
+    if mode in ('none', 'r', 'fs'):
+        opts.update(dither_vdp=mode, dither_quantize=mode, dither_final=mode)
+    else:
+        opts.update(dither_ordered=mode, dither_vdp='none', dither_quantize='none', dither_final='none')
+
+
+def main(argv):
+    palette = VdpPalette()
+
+    if len(argv) < 1:
+        help_and_exit(palette)
+
+    img_files = []
+    opts = palette_options()
+
     for arg in argv:
         if palette.parse_arg(arg):
             pass
@@ -723,15 +724,10 @@ def main(argv):
             opts['resize_to_tiles'] = 2
         elif re.match(r'^-dither=(2x2|4x2|2x4|4x4|8x8)$', arg, re.I):
             m = re.match(r'^-dither=(2x2|4x2|2x4|4x4|8x8)$', arg, re.I)
-            opts['dither_ordered'] = m.group(1)
-            opts['dither_vdp'] = 'none'
-            opts['dither_quantize'] = 'none'
-            opts['dither_final'] = 'none'
+            set_dither(opts, m.group(1))
         elif re.match(r'^-dither=(none|r|fs)$', arg, re.I):
             m = re.match(r'^-dither=(none|r|fs)$', arg, re.I)
-            opts['dither_vdp'] = m.group(1).lower()
-            opts['dither_quantize'] = m.group(1).lower()
-            opts['dither_final'] = m.group(1).lower()
+            set_dither(opts, m.group(1).lower())
         elif re.match(r'^-dithervdp=(none|r|fs)$', arg, re.I):
             m = re.match(r'^-dithervdp=(none|r|fs)$', arg, re.I)
             opts['dither_vdp'] = m.group(1).lower()
@@ -761,7 +757,11 @@ def main(argv):
         opts['color_count_max'] = palette.get_colors_per_palette()
 
     for img_file in img_files:
-        img_extract_colors(img_file, palette, opts)
+        filename = 'scdimgvdppalette_' + img_file
+        with img_extract_colors(img_file, palette, opts) as img:
+            if opts['debug']:
+                print("Writing %s (original image dithered to quatized colors)" % filename)
+            img.save(filename=filename)
 
 
 if __name__ == '__main__':

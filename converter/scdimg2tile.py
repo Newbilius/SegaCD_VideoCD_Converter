@@ -249,6 +249,40 @@ def read_tiles():
             pass
 
 
+def encode_video_frame(img):
+    """Pack a remapped frame into plane-order 4-bit tiles and one VDP palette."""
+    from scdimgvdppalette import convert_vdp_color_int_to_vdp_color, vdp_color_indices
+
+    pixels = numpy.array(img)
+    colors = vdp_color_indices(pixels)
+    transparent = 512
+    if img.alpha_channel and pixels.ndim == 3 and pixels.shape[2] >= 4:
+        colors[pixels[:, :, 3] < 13] = transparent
+
+    height, width = colors.shape
+    tile_colors = colors.reshape(height // 8, 8, width // 8, 8).transpose(0, 2, 1, 3).ravel()
+
+    # Palette indices follow first use in tile order, including for solid black.
+    values, first = numpy.unique(tile_colors, return_index=True)
+    values = values[numpy.argsort(first)]
+    values = values[values != transparent]
+    if len(values) > 15:
+        sys.stderr.write("Colors detected exceeded colors allowed in palette\n")
+        values = values[:15]
+
+    lookup = numpy.zeros(513, dtype=numpy.uint8)
+    lookup[values] = numpy.arange(1, len(values) + 1, dtype=numpy.uint8)
+    indices = lookup[tile_colors]
+    tiles = (indices[::2] << 4) | indices[1::2]
+
+    palette = b''
+    if len(values):
+        palette = (b'\0\0' + b''.join(
+            convert_vdp_color_int_to_vdp_color(int(color)) for color in values
+        )).ljust(32, b'\0')
+    return tiles.tobytes(), palette
+
+
 def img2tile(img_file):
     global img, img_alpha, tiles_order_plane, tilemap_rows, tiles_order_mattered, dither_fs, dither_r, colors, cache_get_palette_index
 

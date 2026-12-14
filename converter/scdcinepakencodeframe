@@ -35,6 +35,8 @@ my $codebooksFill = 0;
 my $frameEncodedPrefix = 'cinepaktiledata';
 
 my @tileDataFiles;
+my @codebook32Offsets = (0, 2, 8, 10, 16, 18, 24, 26);
+my @codebook16Offsets = (0 .. 3, 8 .. 11, 16 .. 19, 24 .. 27);
 
 # parse args
 foreach my $arg (@ARGV) {
@@ -106,15 +108,10 @@ foreach my $tileDataFile (@tileDataFiles) {
 	    } else {
 		$tiles{$tileDataIndex}{'data'} = $tile;
 		$tiles{$tileDataIndex}{'rank'} = 32.25;
-		for ( my $i = 0; $i < 32; $i += 8 ) {
-		    for ( my $j = 0; $j < 4; $j += 2 ) {
-			my $k = substr($tile,$i+$j,2).substr($tile,$i+$j+4,2);
-			if ( ! exists $codebook32MapAll{$k} ) {
-			    $codebook32MapAll{$k} = 1;
-			} else {
-			    $codebook32MapAll{$k}++;
-			}
-		    }
+		my @entries = map { substr($tile,$_,2).substr($tile,$_+4,2) } @codebook32Offsets;
+		$tiles{$tileDataIndex}{'entries32'} = \@entries;
+		foreach my $entry (@entries) {
+		    $codebook32MapAll{$entry}++;
 		}
 	    }
 	}
@@ -123,13 +120,9 @@ foreach my $tileDataFile (@tileDataFiles) {
 	# tiles that use popular codebook entries get a smaller rank
 	foreach my $tileDecodedIndex (keys %tiles) {
 	    next if $tiles{$tileDecodedIndex}{'rank'} < 0;
-	    my $tile = $tiles{$tileDecodedIndex}{'data'};
 	    my $rank = 8.25;
-	    for ( my $i = 0; $i < 32; $i += 8 ) {
-		for ( my $j = 0; $j < 4; $j += 2 ) {
-		    my $k = substr($tile,$i+$j,2).substr($tile,$i+$j+4,2);
-		    $rank += 4 / $codebook32MapAll{$k};
-		}
+	    foreach my $k (@{$tiles{$tileDecodedIndex}{'entries32'}}) {
+		$rank += 4 / $codebook32MapAll{$k};
 	    }
 	    $tiles{$tileDecodedIndex}{'rank'} = $rank;
 	}
@@ -143,19 +136,16 @@ foreach my $tileDataFile (@tileDataFiles) {
 	    next if $tiles{$tileDecodedIndex}{'rank'} < 0;
 	    # if worst than uncompressed tile, don't do it...
 	    last if $tiles{$tileDecodedIndex}{'rank'} >= 40.25;
-	    my $tile = $tiles{$tileDecodedIndex}{'data'};
+	    my $entries = $tiles{$tileDecodedIndex}{'entries32'};
 	    # see if have enough codebook 32 entries still
 	    my $entriesToAdd = 0;
 	    if ( $codebook32Size > 256 - 8 ) {
 		my %codebook32MapAugment;
-		for ( my $i = 0; $i < 32; $i += 8 ) {
-		    for ( my $j = 0; $j < 4; $j += 2 ) {
-			my $k = substr($tile,$i+$j,2).substr($tile,$i+$j+4,2);
-			if ( ! exists $codebook32Map{$k} &&
-			     ! exists $codebook32MapAugment{$k} ) {
-			    $entriesToAdd++;
-			    $codebook32MapAugment{$k} = 1;
-			}
+		foreach my $k (@$entries) {
+		    if ( ! exists $codebook32Map{$k} &&
+			 ! exists $codebook32MapAugment{$k} ) {
+			$entriesToAdd++;
+			$codebook32MapAugment{$k} = 1;
 		    }
 		}
 		if ( 8.25 + $entriesToAdd * 4 > 32.25 ) {
@@ -164,20 +154,13 @@ foreach my $tileDataFile (@tileDataFiles) {
 	    }
 	    if ( $codebook32Size + $entriesToAdd <= 256 ) {
 		my $tileNew = '';
-		for ( my $i = 0; $i < 32; $i += 8 ) {
-		    for ( my $j = 0; $j < 4; $j += 2 ) {
-			my $k = substr($tile,$i+$j,2).substr($tile,$i+$j+4,2);
-			my $vector;
-			if ( ! exists $codebook32Map{$k} ) {
-			    $codebook32Data .= $k;
-			    $vector = chr($codebook32Size);
-			    $codebook32Map{$k} = $vector;
-			    $codebook32Size += 1;
-			} else {
-			    $vector = $codebook32Map{$k};
-			}
-			$tileNew .= $vector;
+		foreach my $k (@$entries) {
+		    if ( ! exists $codebook32Map{$k} ) {
+			$codebook32Data .= $k;
+			$codebook32Map{$k} = chr($codebook32Size);
+			$codebook32Size += 1;
 		    }
+		    $tileNew .= $codebook32Map{$k};
 		}
 		$tiles{$tileDecodedIndex}{'data'} = $tileNew;
 		$tiles{$tileDecodedIndex}{'rank'} = -2;
@@ -191,29 +174,20 @@ foreach my $tileDataFile (@tileDataFiles) {
 	foreach my $tileDecodedIndex (keys %tiles) {
 	    next if $tiles{$tileDecodedIndex}{'rank'} < 0;
 	    my $tile = $tiles{$tileDecodedIndex}{'data'};
-	    for ( my $i = 0; $i < 32; $i += 8 ) {
-		for ( my $j = 0; $j < 4; $j += 1 ) {
-		    my $k = substr($tile,$i+$j,1).substr($tile,$i+$j+4,1);
-		    if ( ! exists $codebook16MapAll{$k} ) {
-			$codebook16MapAll{$k} = 1;
-		    } else {
-			$codebook16MapAll{$k}++;
-		    }
-		}
+	    my @entries = map { substr($tile,$_,1).substr($tile,$_+4,1) } @codebook16Offsets;
+	    $tiles{$tileDecodedIndex}{'entries16'} = \@entries;
+	    foreach my $entry (@entries) {
+		$codebook16MapAll{$entry}++;
 	    }
 	}
 
-	# rank each tile based on approximate bytes for codebook 32 usage
+	# rank each tile based on approximate bytes for codebook 16 usage
 	# tiles that use popular codebook entries get a smaller rank
 	foreach my $tileDecodedIndex (keys %tiles) {
 	    next if $tiles{$tileDecodedIndex}{'rank'} < 0;
-	    my $tile = $tiles{$tileDecodedIndex}{'data'};
 	    my $rank = 16.25;
-	    for ( my $i = 0; $i < 32; $i += 8 ) {
-		for ( my $j = 0; $j < 4; $j += 1 ) {
-		    my $k = substr($tile,$i+$j,1).substr($tile,$i+$j+4,1);
-		    $rank += 2 / $codebook16MapAll{$k};
-		}
+	    foreach my $k (@{$tiles{$tileDecodedIndex}{'entries16'}}) {
+		$rank += 2 / $codebook16MapAll{$k};
 	    }
 	    $tiles{$tileDecodedIndex}{'rank'} = $rank;
 	}
@@ -226,19 +200,16 @@ foreach my $tileDataFile (@tileDataFiles) {
 	    next if $tiles{$tileDecodedIndex}{'rank'} < 0;
 	    # if worst than uncompressed tile, don't do it...
 	    last if $tiles{$tileDecodedIndex}{'rank'} >= 48.25;
-	    my $tile = $tiles{$tileDecodedIndex}{'data'};
+	    my $entries = $tiles{$tileDecodedIndex}{'entries16'};
 	    # see if have enough codebook 16 entries still
 	    my $entriesToAdd = 0;
 	    if ( $codebook16Size > 256 - 16 ) {
 		my %codebook16MapAugment;
-		for ( my $i = 0; $i < 32; $i += 8 ) {
-		    for ( my $j = 0; $j < 4; $j += 1 ) {
-			my $k = substr($tile,$i+$j,1).substr($tile,$i+$j+4,1);
-			if ( ! exists $codebook16Map{$k} &&
-			     ! exists $codebook16MapAugment{$k} ) {
-			    $entriesToAdd++;
-			    $codebook16MapAugment{$k} = 1;
-			}
+		foreach my $k (@$entries) {
+		    if ( ! exists $codebook16Map{$k} &&
+			 ! exists $codebook16MapAugment{$k} ) {
+			$entriesToAdd++;
+			$codebook16MapAugment{$k} = 1;
 		    }
 		}
 		if ( 16.25 + $entriesToAdd * 2 > 32.25 ) {
@@ -247,20 +218,13 @@ foreach my $tileDataFile (@tileDataFiles) {
 	    }
 	    if ( $codebook16Size + $entriesToAdd <= 256 ) {
 		my $tileNew = '';
-		for ( my $i = 0; $i < 32; $i += 8 ) {
-		    for ( my $j = 0; $j < 4; $j += 1 ) {
-			my $k = substr($tile,$i+$j,1).substr($tile,$i+$j+4,1);
-			my $vector;
-			if ( ! exists $codebook16Map{$k} ) {
-			    $codebook16Data .= $k;
-			    $vector = chr($codebook16Size);
-			    $codebook16Map{$k} = $vector;
-			    $codebook16Size += 1;
-			} else {
-			    $vector = $codebook16Map{$k};
-			}
-			$tileNew .= $vector;
+		foreach my $k (@$entries) {
+		    if ( ! exists $codebook16Map{$k} ) {
+			$codebook16Data .= $k;
+			$codebook16Map{$k} = chr($codebook16Size);
+			$codebook16Size += 1;
 		    }
+		    $tileNew .= $codebook16Map{$k};
 		}
 		$tiles{$tileDecodedIndex}{'data'} = $tileNew;
 		$tiles{$tileDecodedIndex}{'rank'} = -2;
