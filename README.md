@@ -1,9 +1,9 @@
-# SegaCD Cinepack Video CD Converter
+# Sega CD Cinepak Video CD Converter
 
-Скрипт, превращающий почти любой видео-файл в ISO+CUE образ для SegaCD/MegaCD с плеером и сконвертированным видео.
+Конвертер для Windows и Linux. Собирает из видео образ ISO + CUE для Sega CD / Mega-CD со встроенным плеером Cinepak.
 
-Script that convert almost any video file into an ISO+CUE image for SegaCD/MegaCD with a player and converted video.
+Convert video to an ISO + CUE disc image for Sega CD / Mega-CD with a built-in Cinepak player. Runs on Windows and Linux.
 
 - [Documentation in English](README_EN.md)
 - [Документация на русском](README_RU.md)
-- [Примеры видео-образов дисков / Examples of video ISO](/examples/)
+- [Примеры образов дисков / Example disc images](examples/)

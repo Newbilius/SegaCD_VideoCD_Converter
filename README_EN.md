@@ -1,104 +1,73 @@
-# SegaCD Cinepack Video CD Converter
+# Sega CD Cinepak Video CD Converter
 
-This script takes a video in any format supported by FFMPEG, converts it to the Cinepak format for Sega CD / Mega-CD, and then builds a CUE+BIN disc image containing the converted video and a player application. When inserted into a console, the player starts automatically. Press **A**, **B**, **C**, or **Start** on the first controller to pause audio and video. Press any of those buttons again to resume from the same point. The player holds the last frame when the video ends.
+The converter takes video in any format FFmpeg supports and builds an ISO + CUE disc image for Sega CD / Mega-CD. The disc contains the `VIDEO.CIN` movie and a Cinepak player that starts automatically when the disc boots.
 
-## Limitations
+## Installation
 
-Only 4:3 aspect ratio is supported.
+### Windows
 
-The output video resolution is 256×192 with 15 colors per frame. Each frame can use its own palette, allowing the video to utilize the full color range available on the Sega Mega Drive / Sega Genesis. Sound - mono, 8 bit, sampling frequency 16276.
+Install 64-bit Python 3, FFmpeg with `ffprobe.exe`, Strawberry Perl, the DLL build of ImageMagick, and a Windows build of ASMX. Install the Python packages with `python -m pip install numpy Wand`. Add Python, FFmpeg, Perl, and ASMX to `PATH`. If Wand cannot locate ImageMagick, set `MAGICK_HOME` to the directory containing its DLLs.
 
-## Environment Setup
+For a project-local setup, use `.windows-tools\venv` for Python with `numpy` and `Wand` installed, `.windows-tools\strawberry` for Strawberry Perl, `.windows-tools\imagemagick` for ImageMagick, and `.windows-tools\bin` for `asmx.exe`. The scripts prefer these tools when present. FFmpeg and ffprobe must be available on `PATH`.
 
-### Native Windows
+### Linux
 
-From PowerShell in the project directory:
+Install the dependencies. On Ubuntu, for example:
+
+```bash
+sudo apt install perl python3 python3-numpy python3-wand imagemagick ffmpeg
+```
+
+Build ASMX with `make` and put the `asmx` binary in a directory on `PATH`, such as `/usr/local/bin`. [ASMX source code](https://github.com/db-electronics/asmx)
+
+## Usage
+
+From the project root in PowerShell:
 
 ```powershell
 .\converter\convert.ps1 --file "C:\Videos\my clip.mp4" --output-dir ".\results"
 ```
 
-Install 64-bit Python 3 with `numpy` and `Wand` (`python -m pip install numpy Wand`),
-FFmpeg with `ffprobe.exe`, Strawberry Perl, the DLL build of ImageMagick, and a
-Windows build of `asmx.exe`. Add FFmpeg, Perl, and ASMX to `PATH`. If Wand cannot
-locate ImageMagick, set `MAGICK_HOME` to the directory containing its DLLs.
-
-The scripts also recognize a project-local Python environment at
-`.windows-tools\venv`, Strawberry Perl at `.windows-tools\strawberry`,
-ImageMagick at `.windows-tools\imagemagick`, and `asmx.exe` in
-`.windows-tools\bin`. FFmpeg and ffprobe must be on `PATH`.
-
-The conversion options are the same on Windows and Linux.
-ISO and CUE files are written to the current directory unless you supply
-`--output-dir`. Existing images with the same names are protected from overwrites.
-
-### Linux
-
-#### OS Repository Dependencies
-
-To run the script, install the following packages:
-- perl
-- python3
-- python3-numpy
-- python3-wand 
-- imagemagick
-- ffmpeg
-
-Example installation on Ubuntu:
-```bash
-apt install perl python3 python3-numpy python3-wand imagemagick ffmpeg
-```
-
-#### ASMX Compiler
-
-The disc image build process requires the ASMX assembler: [ASMX](https://github.com/db-electronics/asmx). Build it using "make" command and put "asmx" binary to /usr/local/bin
-
-## Запуск
-
-Place your video file in the "converter" directory and run the script, replacing "video.mp4" with the name of your file:
+On Linux, from the project root:
 
 ```bash
-sh ./convert.sh --file video.mp4
+sh ./converter/convert.sh --file "/path/to/my clip.mp4" --output-dir ./results
 ```
 
-Use `--help` to see the current command-line options:
+Both wrappers run `converter/convert.py` and accept the same options. Pass `--help` to see the command-line help. Relative input and output paths are resolved from the current directory.
 
-```bash
-sh ./convert.sh --help
-```
+Without `--output-dir`, the PowerShell wrapper and direct invocation of `convert.py` write to the current directory. The shell wrapper writes to `converter/make_cd`. Existing files with matching names are protected from overwrites.
 
-Currently available options:
-1) ```--fps <number>``` - Frames per second. Default: 8. Try 10 fps for evenly spaced picture changes on PAL.
-2) ```--region <value>``` - Target console region. Supported values: "U" (USA), "E" (Europe), "J" ("Japan"), "all" (separate images for all supported regions)
+For a single region, the output is `VIDEO.ISO` and `VIDEO.CUE`. With `--region all`, the converter creates one pair per region, named `VIDEO_US`, `VIDEO_JP`, and `VIDEO_EU`.
 
+### Options
 
-3) ```--dithering <value>``` - set the dither mode for the entire movie.
-- none - no dithering
-- r - Riemersma dithering
-- fs - Floyd-Steinberg dithering
-- 2x2 - ordered 2x2
-- 4x2 - ordered 4x2
-- 4x4 - ordered 4x4
+| Option | Description |
+| --- | --- |
+| `--file PATH` | Required path to the input video. |
+| `--output-dir DIRECTORY` | Destination for the ISO and CUE files. |
+| `--region U\|J\|E\|all` | USA (`U`, default), Japan (`J`), Europe (`E`), or all three (`all`). |
+| `--fps NUMBER` | Frame rate, 8 fps by default. Fractional values such as `8.5` are supported. |
+| `--size WIDTHxHEIGHT` | Output frame size, `256x192` by default. Both dimensions must be multiples of 8 and at least 8 pixels. The maximum is 256×192. |
+| `--palettes 1\|2` | One palette by default, with up to 15 colors per frame. Two palettes allow up to 30 colors per frame. Each 8×8 tile uses one palette and up to 15 colors. |
+| `--dithering MODE` | `none` disables dithering, `r` selects Riemersma, and `fs` selects Floyd–Steinberg. `2x2`, `4x2`, and `4x4` select ordered dithering. |
+| `--playback smooth\|legacy` | Scaling and encoding profile. Defaults to `smooth`. |
 
-### Playback optimization
+### Playback profiles
 
-Windows and Linux default to `--playback smooth`. It keeps the requested frame size and frame rate. Set the size with `--size 192x144`. The default is 256×192. The profile targets a sustained 120 kB/s including PCM, allows short bursts, and aims to keep each packed frame within 16 KiB.
+- **`smooth`** fits the video inside the output frame, preserving its aspect ratio and adding black bars where needed. It targets 120 kB/s including audio and a packed frame limit of 16 KiB. The converter stabilizes palette indices. For frames over budget, it can reuse similar tiles from two frames earlier or replace individual blocks with close matches from the codebook.
+- **`legacy`** scales the image to the requested dimensions, stretching it as needed, and encodes without the CD read budget optimizations. It uses `2x2` dithering by default.
 
-- **For every frame**, the converter keeps palette indices stable where possible while preserving colors. This helps identical tiles match during encoding.
-- **For frames over budget**, the encoder tries to reuse similar tiles from two frames earlier or replace individual blocks with close matches from the codebook. Later frames use the tiles actually stored.
-- **If you omit `--dithering`**, the converter starts with `2x2`. If even one frame still exceeds the budget after those adjustments, the converter reprocesses the entire movie with `none`.
-- **If you pass `--dithering 2x2`**, that mode applies to the entire movie. Palette stabilization, tile reuse, and block substitution still apply. The same rule holds for any explicit dither mode.
+If you omit `--dithering` in `smooth`, the converter starts with `2x2`. If a frame still exceeds the budget after optimization, it re-encodes the entire movie with `none`. An explicit dither mode applies to the whole movie. If the final stream exceeds the budget, the converter warns that playback may stutter and builds the image at the requested frame size and rate.
 
-If the stream still exceeds the budget after compression adjustments, the converter builds the ISO and CUE at the requested size and frame rate and warns that playback may stutter. `--playback legacy` uses the original scaling and encoding.
+## Playback
 
-Example:
-```bash
-sh ./convert.sh --file video.mp4 --size 192x144 --fps 12 --region all --dithering 2x2
-```
+Open the CUE for your region in an emulator and keep the matching ISO alongside it. Audio is encoded as 8-bit mono PCM at 16,276 Hz. Videos without an audio track are supported.
+
+On the first controller, press **A**, **B**, **C**, or **Start** to pause video and audio. Press any of those buttons again to resume from the same point. The player holds the last frame when the video ends.
 
 ## References
 
 - [scdtools](https://github.com/classiccoding/scdtools)
-- [Demystifying Cinepak For Sega
-](https://forums.sonicretro.org/threads/demystifying-cinepak-for-sega.26243/)
-- [Various sources from across the internet](sources_of_information)
+- [Demystifying Cinepak For Sega](https://forums.sonicretro.org/threads/demystifying-cinepak-for-sega.26243/)
+- [Background material on the format and player](sources_of_information/)
