@@ -60,6 +60,8 @@ my $singlePalette = '';
 my $paldatasString = 'paldata*.bin';
 my $palmapsString = 'palmap*.bin';
 my $cinepaktiledatasString = 'cinepaktiledata*.bin';
+my $readPlan = 0;
+my @readPlanRows;
 
 # parse args
 foreach my $arg (@ARGV) {
@@ -97,6 +99,8 @@ foreach my $arg (@ARGV) {
 	$cinepaktiledatasString = $1;
     } elsif ( $arg =~ /^-ecco32x$/i ) {
 	$isEcco32x = 1;
+    } elsif ( $arg eq '-readplan' ) {
+	$readPlan = 1;
     } else {
 	print STDERR "\nCould not parse argument: $arg\n";
 	&Help();
@@ -132,7 +136,9 @@ if ( $pcmFile ne '' ) {
 }
 
 # empty pcm file means no audio
-if ( $pcmFileSize > 0 ) {
+if ( $readPlan ) {
+    $pcmFrameIndex = int(($pcmFileSize + $pcmFrameSize - 1) / $pcmFrameSize);
+} elsif ( $pcmFileSize > 0 ) {
     open( PCM, '<'.$pcmFile ) or die "Cannot read $pcmFile\n";
     binmode PCM;
 
@@ -203,6 +209,11 @@ if ( $customEncodingFile ne '' ) {
 
 ###############################################################################
 
+if ( $readPlan ) {
+    print @readPlanRows;
+    exit 0;
+}
+
 print
     "FILMStart:\n".
     "\tdc.b\t'FILM'\n".
@@ -249,23 +260,29 @@ sub AddImgFrame {
 
     $imgDuration *= $pcmFD / 0x0400;
 
+    my $pcmBytes = 0;
     while ( $pcmFrameIndex < $pcmFrameCount &&
 	    $imgTimeCurrent > $pcmTimeCurrent ) {
-	# add pcm frame
-	my $pcmDataStart = "PCMData${pcmFrameIndex}Start";
-	my $pcmDataEnd = "PCMData${pcmFrameIndex}End";
-	my $pcmFrameFile = $pcmFrameFiles[$pcmFrameIndex];
-	$cinepakSampleTable .= 
-	    "PCMEntry${pcmFrameIndex}:\n".
-	    "\tdc.l\t($pcmDataStart-SampleDataStart)\n".
-	    "\tdc.l\t($pcmDataEnd-$pcmDataStart)\n".
-	    "\tdc.l\t0xFFFFFFFF\n".
-	    "\tdc.l\t1\n";
-	$cinepakSampleData .=
-	    "$pcmDataStart:\n".
-	    "\tincbin\t$pcmFrameFile\n".
-	    "\teven\n".
-	    "$pcmDataEnd:\n";
+	if ( $readPlan ) {
+	    my $remaining = $pcmFileSize - $pcmFrameIndex * $pcmFrameSize;
+	    my $size = $remaining < $pcmFrameSize ? $remaining : $pcmFrameSize;
+	    $pcmBytes += $size + ($size % 2);
+	} else {
+	    my $pcmDataStart = "PCMData${pcmFrameIndex}Start";
+	    my $pcmDataEnd = "PCMData${pcmFrameIndex}End";
+	    my $pcmFrameFile = $pcmFrameFiles[$pcmFrameIndex];
+	    $cinepakSampleTable .=
+		"PCMEntry${pcmFrameIndex}:\n".
+		"\tdc.l\t($pcmDataStart-SampleDataStart)\n".
+		"\tdc.l\t($pcmDataEnd-$pcmDataStart)\n".
+		"\tdc.l\t0xFFFFFFFF\n".
+		"\tdc.l\t1\n";
+	    $cinepakSampleData .=
+		"$pcmDataStart:\n".
+		"\tincbin\t$pcmFrameFile\n".
+		"\teven\n".
+		"$pcmDataEnd:\n";
+	}
 	$pcmFrameIndex += 1;
 	$pcmTimeCurrent += $pcmTimeFrame;
     }
@@ -274,6 +291,12 @@ sub AddImgFrame {
     my $imgDataEnd = "ImgData${imgFrameIndex}End";
     my $imgTimeCurrentInt = int($imgTimeCurrent);
     my $imgDurationInt = int($imgTimeCurrent + $imgDuration) - $imgTimeCurrentInt;
+
+    if ( $readPlan ) {
+	push @readPlanRows, "$imgTimeCurrentInt $pcmBytes\n";
+	$imgTimeCurrent += $imgDuration;
+	return;
+    }
 
     if ( $isEcco32x ) {
 	$cinepakSampleTable .= 
@@ -450,6 +473,8 @@ scdcinepakencode [options] > <ASMFILE>
                            (defaults to palmap*.bin)
   -cinepaktiledatas=<expr> file expr for cinepak tile data files
                            (defaults to cinepaktiledata*.bin)
+  -readplan               output video timestamps and preceding PCM sizes
+                           in place of assembly
   -ecco32x                 encode as Ecco 32X demo deviation of cinepak
   -custom=<file>           indicates a PERL file to customize the frames
 

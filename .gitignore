@@ -1,3 +1,5 @@
 /.windows-tools/
 
 /results
+/converter/__pycache__/
+/debug

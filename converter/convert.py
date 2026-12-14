@@ -7,9 +7,12 @@ from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from functools import partial
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
+
+from cinepak_stream import report_stream, stabilize_palettes
 
 
 SOURCE = Path(__file__).resolve().parent
@@ -30,6 +33,15 @@ def frame_rate(value):
     if not rate.is_finite() or rate <= 0:
         raise argparse.ArgumentTypeError("expected a positive decimal frame rate")
     return rate
+
+
+def frame_size(value):
+    match = re.fullmatch(r"(\d+)x(\d+)", value)
+    if match:
+        width, height = map(int, match.groups())
+        if 8 <= width <= 256 and 8 <= height <= 192 and not (width % 8 or height % 8):
+            return width, height
+    raise argparse.ArgumentTypeError("expected tile-aligned dimensions up to 256x192")
 
 
 def tool_environment():
@@ -89,7 +101,78 @@ def prepare_frame(frame, dithering):
     with img_extract_colors(str(frame), palette, opts, verbose=False) as img:
         tiles, colors = encode_video_frame(img)
     frame.with_suffix(".png.bin").write_bytes(tiles)
-    frame.with_name(f"paldata{frame.name}.bin").write_bytes(colors)
+    frame.with_name(f"paldata{frame.name}.bin").write_bytes(colors or bytes(32))
+
+
+def encode_movie(args, work, cd, ffmpeg, perl, pcm_args, run, env):
+    smooth = args.playback == "smooth"
+    width, height = args.size or (256, 192)
+    dithers = [args.dithering or "2x2"]
+    if smooth and args.dithering is None:
+        dithers.append("none")
+
+    # Match the original bc expression's truncation after each division.
+    precision = Decimal("0.00001")
+    ticks = (600 / args.fps).quantize(precision, rounding=ROUND_DOWN)
+    duration = (ticks * 16276 / 16000).quantize(precision, rounding=ROUND_DOWN)
+    if duration < 1:
+        raise ValueError("Frame rate exceeds the resolution of the player timer")
+
+    cpu_count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    attempt = work / "frames"
+    attempt.mkdir()
+    if smooth:
+        # Fit display aspect ratio, including anamorphic sources, in the tile grid.
+        filter_chain = (
+            f"scale=w='max(2,trunc(min({width},{height}*dar)/2)*2)'"
+            f":h='max(2,trunc(min({height},{width}/dar)/2)*2)',"
+            f"setsar=1,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
+        )
+        scale = ("-vf", filter_chain)
+    else:
+        scale = ("-s", f"{width}x{height}")
+    print(f"Extracting {width}x{height} video", flush=True)
+    run(*ffmpeg, "-an", *scale, "-r", f"{args.fps:f}", "image%09d.png", cwd=attempt)
+    frames = sorted(attempt.glob("image*.png"))
+    if not frames:
+        raise ValueError("FFmpeg produced no video frames")
+
+    mux = (
+        perl, work / "scdcinepakencode", f"-frameduration={duration:f}",
+        f"-width={width}", f"-height={height}", *pcm_args,
+    )
+    frame_encoder = [perl, work / "scdcinepakencodeframe", "-tilesglob=image*.png.bin"]
+    if smooth:
+        with (attempt / "read-plan.txt").open("wb") as stream:
+            run(*mux, "-readplan", "-cinepaktiledatas=image*.png", stdout=stream, cwd=attempt)
+        frame_encoder.append("-budgetplan=read-plan.txt")
+
+    for i, dither in enumerate(dithers):
+        print(f"Preparing {len(frames)} frames at {width}x{height}, dithering {dither}", flush=True)
+        with ProcessPoolExecutor(
+            max_workers=min(8, cpu_count, len(frames)),
+            initializer=init_frame_worker, initargs=(env,),
+        ) as workers:
+            prepare = partial(prepare_frame, dithering=dither)
+            for _ in workers.map(prepare, frames):
+                pass
+        if smooth:
+            stabilize_palettes(frames)
+
+        # Reserve strict mode for attempts with another dithering option available.
+        can_retry = i + 1 < len(dithers)
+        budget_options = ["-allowbudgetoverrun"] if smooth and not can_retry else []
+        status = run(*frame_encoder, *budget_options, cwd=attempt, check=False)
+        if status.returncode == 3 and can_retry:
+            continue
+        status.check_returncode()
+        break
+
+    print(f"Selected {width}x{height} at {args.fps:f} fps, dithering {dither}", flush=True)
+    with (attempt / "VIDEO.ASM").open("wb") as stream:
+        run(*mux, stdout=stream, cwd=attempt)
+    run(perl, work / "scdasm", "VIDEO.ASM", "../make_cd/VIDEO.CIN", cwd=attempt)
+    report_stream(cd / "VIDEO.CIN", len(frames), warn_on_budget=smooth)
 
 
 def convert(args):
@@ -109,7 +192,7 @@ def convert(args):
     for name in ("ffmpeg", "ffprobe", "perl", "asmx"):
         tools[name] = shutil.which(name, path=env["PATH"])
         if not tools[name]:
-            raise ValueError(f"{name} was not found. See the Windows setup instructions.")
+            raise ValueError(f"{name} was not found. See the setup instructions.")
 
     with tempfile.TemporaryDirectory(prefix="segacd-") as temp:
         work = Path(temp)
@@ -120,52 +203,24 @@ def convert(args):
         for name in ("scdwav2pcm", "scdcinepakencodeframe", "scdcinepakencode", "scdasm"):
             shutil.copyfile(SOURCE / name, work / name)
 
-        def run(*command, cwd=work, **kwargs):
-            return subprocess.run(command, cwd=cwd, env=env, check=True, **kwargs)
+        def run(*command, cwd=work, check=True, **kwargs):
+            return subprocess.run(command, cwd=cwd, env=env, check=check, **kwargs)
 
-        print("Extracting video and audio", flush=True)
         ffmpeg = (tools["ffmpeg"], "-nostdin", "-hide_banner", "-loglevel", "error", "-i", video)
-        run(*ffmpeg, "-an", "-s", "256x192", "-r", f"{args.fps:f}", "image%05d.png")
         audio_stream = run(
             tools["ffprobe"], "-v", "error", "-select_streams", "a:0",
             "-show_entries", "stream=index", "-of", "csv=p=0", video, stdout=subprocess.PIPE,
         ).stdout.strip()
         pcm_args = []
         if audio_stream:
+            print("Extracting audio", flush=True)
             run(*ffmpeg, "-vn", "-c:a", "pcm_u8", "-ac", "1", "-ar", "16276", "pcm.wav")
             run(tools["perl"], "scdwav2pcm", "pcm.wav", "pcm.pcm")
-            pcm_args.append("-pcmfile=pcm.pcm")
+            pcm_args.append("-pcmfile=../pcm.pcm")
 
-        frames = sorted(work.glob("image*.png"))
-        if not frames:
-            raise ValueError("FFmpeg produced no video frames")
-
-        print(f"Preparing {len(frames)} frames", flush=True)
-        cpu_count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
-        with ProcessPoolExecutor(
-            max_workers=min(8, cpu_count, len(frames)),
-            initializer=init_frame_worker, initargs=(env,),
-        ) as workers:
-            prepare = partial(prepare_frame, dithering=args.dithering)
-            for _ in workers.map(prepare, frames):
-                pass
-
-        print("Encoding Cinepak and building disc images", flush=True)
         perl = tools["perl"]
-        run(perl, "scdcinepakencodeframe", "-tilesglob=image*.png.bin")
-        # Match the original bc expression's truncation after each division.
-        precision = Decimal("0.00001")
-        ticks = (600 / args.fps).quantize(precision, rounding=ROUND_DOWN)
-        duration = (ticks * 16276 / 16000).quantize(precision, rounding=ROUND_DOWN)
-        with (work / "VIDEO.ASM").open("wb") as stream:
-            run(
-                perl, "scdcinepakencode", f"-frameduration={duration:f}",
-                "-width=256", "-height=192", *pcm_args, stdout=stream,
-            )
-        run(perl, "scdasm", "VIDEO.ASM", "make_cd/VIDEO.CIN")
-        if not (cd / "VIDEO.CIN").stat().st_size:
-            raise ValueError("ASMX produced an empty Cinepak file")
-
+        encode_movie(args, work, cd, ffmpeg, perl, pcm_args, run, env)
+        print("Building disc images", flush=True)
         run(perl, "scdmake", f"-country={args.region}", cwd=cd)
         images = [cd / name for name in image_names]
         for image in images:
@@ -179,7 +234,11 @@ def main():
     parser.add_argument("--file", type=Path, required=True, help="input video file")
     parser.add_argument("--fps", type=frame_rate, default=Decimal(8), help="output frames per second (default: 8)")
     parser.add_argument("--region", choices=("U", "J", "E", "all"), default="U")
-    parser.add_argument("--dithering", choices=("none", "r", "fs", "2x2", "4x2", "4x4"), default="2x2")
+    parser.add_argument("--dithering", choices=("none", "r", "fs", "2x2", "4x2", "4x4"),
+                        help="force a dither mode (smooth tries 2x2, then none by default)")
+    parser.add_argument("--size", type=frame_size, help="force tile-aligned frame size, e.g. 192x144")
+    parser.add_argument("--playback", choices=("smooth", "legacy"), default="smooth",
+                        help="use CD and frame size budgets (default: smooth)")
     parser.add_argument(
         "--output-dir", type=Path, default=Path.cwd(),
         help="destination for ISO and CUE files (default: current directory)",

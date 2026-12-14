@@ -28,7 +28,7 @@ The scripts also recognize a project-local Python environment at
 ImageMagick at `.windows-tools\imagemagick`, and `asmx.exe` in
 `.windows-tools\bin`. FFmpeg and ffprobe must be on `PATH`.
 
-The `--fps`, `--region`, and `--dithering` options match the Linux script.
+The conversion options are the same on Windows and Linux.
 ISO and CUE files are written to the current directory unless you supply
 `--output-dir`. Existing images with the same names are protected from overwrites.
 
@@ -42,14 +42,11 @@ To run the script, install the following packages:
 - python3-numpy
 - python3-wand 
 - imagemagick
-- perlmagick
 - ffmpeg
-- parallel
-- bc
 
 Example installation on Ubuntu:
 ```bash
-apt install perl python3 python3-numpy python3-wand imagemagick perlmagick ffmpeg parallel bc
+apt install perl python3 python3-numpy python3-wand imagemagick ffmpeg
 ```
 
 #### ASMX Compiler
@@ -61,21 +58,21 @@ The disc image build process requires the ASMX assembler: [ASMX](https://github.
 Place your video file in the "converter" directory and run the script, replacing "video.mp4" with the name of your file:
 
 ```bash
-./convert.sh --file video.mp4
+sh ./convert.sh --file video.mp4
 ```
 
-Run the script without parameters to see the current command-line options:
+Use `--help` to see the current command-line options:
 
 ```bash
-./convert.sh
+sh ./convert.sh --help
 ```
 
 Currently available options:
-1) ```--fps <number>``` - Frames per second. Default: 8. At 10+ frames the video may start to stutter periodically.
+1) ```--fps <number>``` - Frames per second. Default: 8. Try 10 fps for evenly spaced picture changes on PAL.
 2) ```--region <value>``` - Target console region. Supported values: "U" (USA), "E" (Europe), "J" ("Japan"), "all" (separate images for all supported regions)
 
 
-3) ```--dithering <value>``` - dithering mode. Default: 2x2.
+3) ```--dithering <value>``` - set the dither mode for the entire movie.
 - none - no dithering
 - r - Riemersma dithering
 - fs - Floyd-Steinberg dithering
@@ -83,9 +80,20 @@ Currently available options:
 - 4x2 - ordered 4x2
 - 4x4 - ordered 4x4
 
+### Playback optimization
+
+Windows and Linux default to `--playback smooth`. It keeps the requested frame size and frame rate. Set the size with `--size 192x144`. The default is 256×192. The profile targets a sustained 120 kB/s including PCM, allows short bursts, and aims to keep each packed frame within 16 KiB.
+
+- **For every frame**, the converter keeps palette indices stable where possible while preserving colors. This helps identical tiles match during encoding.
+- **For frames over budget**, the encoder tries to reuse similar tiles from two frames earlier or replace individual blocks with close matches from the codebook. Later frames use the tiles actually stored.
+- **If you omit `--dithering`**, the converter starts with `2x2`. If even one frame still exceeds the budget after those adjustments, the converter reprocesses the entire movie with `none`.
+- **If you pass `--dithering 2x2`**, that mode applies to the entire movie. Palette stabilization, tile reuse, and block substitution still apply. The same rule holds for any explicit dither mode.
+
+If the stream still exceeds the budget after compression adjustments, the converter builds the ISO and CUE at the requested size and frame rate and warns that playback may stutter. `--playback legacy` uses the original scaling and encoding.
+
 Example:
 ```bash
-./convert.sh --file video.mp4 --fps 15 --region all --dithering fs
+sh ./convert.sh --file video.mp4 --size 192x144 --fps 12 --region all --dithering 2x2
 ```
 
 ## References

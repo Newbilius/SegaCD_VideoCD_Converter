@@ -37,6 +37,8 @@ my $frameEncodedPrefix = 'cinepaktiledata';
 my @tileDataFiles;
 my @codebook32Offsets = (0, 2, 8, 10, 16, 18, 24, 26);
 my @codebook16Offsets = (0 .. 3, 8 .. 11, 16 .. 19, 24 .. 27);
+my $budgetPlan;
+my $allowBudgetOverrun = 0;
 
 # parse args
 foreach my $arg (@ARGV) {
@@ -44,6 +46,10 @@ foreach my $arg (@ARGV) {
 	$codebooksFill = 1;
     } elsif ( $arg =~ /^-tilesglob=(.+)$/i ) {
 	push @tileDataFiles, sort glob($1);
+    } elsif ( $arg =~ /^-budgetplan=(.+)$/i ) {
+	open($budgetPlan, '<', $1) or die "Cannot open read plan $1: $!\n";
+    } elsif ( $arg eq '-allowbudgetoverrun' ) {
+	$allowBudgetOverrun = 1;
     } elsif ( -e $arg ) {
 	push @tileDataFiles, $arg;
     } else {
@@ -53,6 +59,34 @@ foreach my $arg (@ARGV) {
 }
 
 die "No tile data files found\n" unless @tileDataFiles;
+die "-codebooksfill cannot be combined with -budgetplan\n" if $budgetPlan && $codebooksFill;
+my $frameDigits = length($#tileDataFiles);
+$frameDigits = 5 if $frameDigits < 5;
+
+# Leave room in the smallest 64 KiB CD ring for read-ahead and sector edges.
+my $burstBytes = 48 * 1024;
+my $bytesPerTick = 120000 * 16000 / (600 * 16276);
+my @readPlan;
+if ( $budgetPlan ) {
+    while ( my $line = <$budgetPlan> ) {
+	die "Invalid read plan entry: $line" unless $line =~ /^(\d+) (\d+)$/;
+	push @readPlan, [$1, $2, 0];
+    }
+    die "Read plan does not match the number of tile files\n" unless @readPlan == @tileDataFiles;
+    my $minimumFrameSize = 12 + 64 + 8 + 8 * int(((-s $tileDataFiles[0]) / 32 + 15) / 16);
+    # Reserve room for an upcoming PCM block before spending credit on video.
+    for (my $i = $#readPlan - 1; $i >= 0; $i--) {
+	my ($nextTick, $nextPCM, $nextReserve) = @{$readPlan[$i + 1]};
+	my $reserve = $nextPCM + $minimumFrameSize + $nextReserve
+	    - ($nextTick - $readPlan[$i][0]) * $bytesPerTick;
+	$readPlan[$i][2] = $reserve if $reserve > 0;
+    }
+}
+my $debt = 0;
+my $previousTick = 0;
+my $reused = 0;
+my $approximated = 0;
+my $overBudget = 0;
 
 foreach my $tileDataFile (@tileDataFiles) {
     my $tileDataFileSize = -s $tileDataFile;
@@ -99,7 +133,6 @@ foreach my $tileDataFile (@tileDataFiles) {
 	# determine non-changing tiles and codebook 32 data
 	for ( my $tileDataIndex = 0; $tileDataIndex < $tileDataSize; $tileDataIndex += 32 ) {
 	    my $tile = substr($tileData,$tileDataIndex,32);
-	    my $methodFlag = 0;
 	    if ( $frameIndex > 1 &&
 		 $tile eq substr($tileDataLast2,$tileDataIndex,32) ) {
 		# this tile has not changed
@@ -132,7 +165,7 @@ foreach my $tileDataFile (@tileDataFiles) {
 	my %codebook32Map = ();
 
 	# now add the lowest ranked tiles first
-	foreach my $tileDecodedIndex (sort { $tiles{$a}{'rank'} <=> $tiles{$b}{'rank'} } keys %tiles) {
+	foreach my $tileDecodedIndex (sort { $tiles{$a}{'rank'} <=> $tiles{$b}{'rank'} || $a <=> $b } keys %tiles) {
 	    next if $tiles{$tileDecodedIndex}{'rank'} < 0;
 	    # if worst than uncompressed tile, don't do it...
 	    last if $tiles{$tileDecodedIndex}{'rank'} >= 40.25;
@@ -196,7 +229,7 @@ foreach my $tileDataFile (@tileDataFiles) {
     {
 	my %codebook16Map = ();
 	# now add the lowest ranked tiles first
-	foreach my $tileDecodedIndex (sort { $tiles{$a}{'rank'} <=> $tiles{$b}{'rank'} } keys %tiles) {
+	foreach my $tileDecodedIndex (sort { $tiles{$a}{'rank'} <=> $tiles{$b}{'rank'} || $a <=> $b } keys %tiles) {
 	    next if $tiles{$tileDecodedIndex}{'rank'} < 0;
 	    # if worst than uncompressed tile, don't do it...
 	    last if $tiles{$tileDecodedIndex}{'rank'} >= 48.25;
@@ -232,6 +265,67 @@ foreach my $tileDataFile (@tileDataFiles) {
 	}
     }
 
+    if ( $budgetPlan ) {
+	my ($tick, $pcmBytes, $reserve) = @{$readPlan[$frameIndex]};
+	$debt -= ($tick - $previousTick) * $bytesPerTick;
+	$debt = 0 if $debt < 0;
+	$debt += $pcmBytes;
+	$previousTick = $tick;
+
+	my $flagsSize = 4 * int(($tileDataSize / 32 + 15) / 16);
+	# SM header, two palettes, palette map, method flags and both codebooks.
+	my $frameSize = 12 + 64 + 2 * $flagsSize + 8
+	    + length($codebook32Data) + length($codebook16Data);
+	$frameSize += length($_->{'data'}) for values %tiles;
+	my $limit = int($burstBytes - $debt - $reserve);
+	$limit = 16384 if $limit > 16384;
+	if ( $frameSize > $limit ) {
+	    my $distance = PaletteDistances("paldata$tileDataFile");
+	    my @choices;
+	    if ( $frameIndex > 1 ) {
+		foreach my $index (sort { $a <=> $b } keys %tiles) {
+		    my $saving = length($tiles{$index}{'data'});
+		    next unless $saving;
+		    my $old = substr($tileDataLast2, $index, 32);
+		    my $error = TileError(substr($tileData, $index, 32), $old, $distance);
+		    # RMS error of at most one step per RGB channel on the 3-bit VDP.
+		    push @choices, [$error / $saving, $index, $old] if $error <= 192;
+		}
+	    }
+	    foreach my $choice (sort { $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] } @choices) {
+		last if $frameSize <= $limit;
+		my (undef, $index, $old) = @$choice;
+		$frameSize -= length($tiles{$index}{'data'});
+		$tiles{$index}{'data'} = '';
+		substr($tileData, $index, 32, $old);
+		$reused++;
+	    }
+	    if ( $frameSize > $limit && $codebook32Size ) {
+		my $vectors = BuildVectorLookup($codebook32Data);
+		my %nearby;
+		foreach my $index (sort { $a <=> $b } keys %tiles) {
+		    last if $frameSize <= $limit;
+		    next unless length($tiles{$index}{'data'}) == 32;
+		    my ($encoded, $decoded) = ApproximateTile($tiles{$index}{'data'}, $vectors, $distance, \%nearby);
+		    next unless defined $encoded;
+		    $tiles{$index}{'data'} = $encoded;
+		    substr($tileData, $index, 32, $decoded);
+		    $frameSize -= 24;
+		    $approximated++;
+		}
+	    }
+	    if ( $frameSize > $limit && !$allowBudgetOverrun ) {
+		printf "Frame %d needs %d bytes with %d bytes available in the playback budget.\n",
+		    $frameIndex + 1, $frameSize, $limit;
+		exit 3;
+	    }
+	}
+	$debt += $frameSize;
+	$overBudget++ if $frameSize > $limit;
+	# After a miss, let the controller recover within its read-ahead window.
+	$debt = $burstBytes if $debt > $burstBytes;
+    }
+
     # now put the tiles back in order and make method data and vector data
     foreach my $tileDecodedIndex (sort { $a <=> $b } keys %tiles) {
 	my $tile = $tiles{$tileDecodedIndex}{'data'};
@@ -264,10 +358,12 @@ foreach my $tileDataFile (@tileDataFiles) {
     	$methodFlagsCount[$methodFlag] += 1;
     }
 
-    print "$tileDataFile\n";
-    print "  Method flags count: ".join(' ',@methodFlagsCount)."\n";
-    print "  Codebook32 count: $codebook32Size\n";
-    print "  Codebook16 count: $codebook16Size\n";
+    unless ( $budgetPlan ) {
+	print "$tileDataFile\n";
+	print "  Method flags count: ".join(' ',@methodFlagsCount)."\n";
+	print "  Codebook32 count: $codebook32Size\n";
+	print "  Codebook16 count: $codebook16Size\n";
+    }
 
     if ( $methodFlagsShift < 30 ) {
 	$methodFlagsData .= pack("N",$methodFlagsCurrentLongWord);
@@ -283,7 +379,7 @@ foreach my $tileDataFile (@tileDataFiles) {
 	$codebook16Size = 256;
     }
 
-    my $frameEncodedFile = sprintf("%s%5.5d.bin",$frameEncodedPrefix,$frameIndex);
+    my $frameEncodedFile = sprintf("%s%0*d.bin", $frameEncodedPrefix, $frameDigits, $frameIndex);
     my $frameEncoded = '';
     $frameEncoded .= pack("N",$codebook32Size*4) . $codebook32Data;
     $frameEncoded .= pack("N",$codebook16Size*2) . $codebook16Data;
@@ -300,6 +396,90 @@ foreach my $tileDataFile (@tileDataFiles) {
     $tileDataLast = $tileData;
 }
 
+if ( $budgetPlan ) {
+    print "Budget adjustments: $reused reused tiles, $approximated dictionary approximations\n";
+    print "Frames above their playback budget: $overBudget\n" if $overBudget;
+}
+
+sub PaletteDistances {
+    my ($path) = @_;
+    open(my $palette, '<:raw', $path) or die "Cannot open $path: $!\n";
+    read($palette, my $data, 32) == 32 or die "Invalid palette: $path\n";
+    my @colors = unpack('n16', $data);
+    return [map {
+	my $color = $_;
+	[map {
+	    my $other = $_;
+	    my $error = 0;
+	    $error += ((($color >> $_) & 7) - (($other >> $_) & 7)) ** 2 for (1, 5, 9);
+	    $error;
+	} @colors];
+    } @colors];
+}
+
+sub TileError {
+    my ($target, $old, $distance) = @_;
+    my @target = unpack('C*', $target);
+    my @old = unpack('C*', $old);
+    my $error = 0;
+    foreach my $i (0 .. $#target) {
+	$error += $distance->[$target[$i] >> 4][$old[$i] >> 4]
+	    + $distance->[$target[$i] & 15][$old[$i] & 15];
+    }
+    return $error;
+}
+
+sub BuildVectorLookup {
+    my ($codebook) = @_;
+    my (%exact, %masked);
+    my @entries = unpack('(H8)*', $codebook);
+    for my $i (0 .. $#entries) {
+	my $entry = $entries[$i];
+	$exact{$entry} = $i;
+	for my $pixel (0 .. 7) {
+	    my $mask = $entry;
+	    substr($mask, $pixel, 1, '-');
+	    push @{$masked{$mask}}, [$i, hex(substr($entry, $pixel, 1))];
+	}
+    }
+    return [\@entries, \%exact, \%masked];
+}
+
+sub ApproximateTile {
+    my ($tile, $vectors, $distance, $nearby) = @_;
+    my ($entries, $exact, $masked) = @$vectors;
+    my $indices = '';
+    my $decoded = $tile;
+    foreach my $offset (@codebook32Offsets) {
+	my $block = unpack('H8', substr($tile, $offset, 2) . substr($tile, $offset + 4, 2));
+	my $index = $exact->{$block};
+	unless ( defined $index ) {
+	    unless ( exists $nearby->{$block} ) {
+		my $bestError = 4;
+		for my $pixel (0 .. 7) {
+		    my $mask = $block;
+		    my $target = hex(substr($mask, $pixel, 1, '-'));
+		    foreach my $candidate (@{$masked->{$mask} // []}) {
+			my $error = $distance->[$target][$candidate->[1]];
+			if ( $error < $bestError ) {
+			    $index = $candidate->[0];
+			    $bestError = $error;
+			}
+		    }
+		}
+		$nearby->{$block} = $index;
+	    }
+	    $index = $nearby->{$block};
+	    return unless defined $index;
+	    my $replacement = pack('H8', $entries->[$index]);
+	    substr($decoded, $offset, 2, substr($replacement, 0, 2));
+	    substr($decoded, $offset + 4, 2, substr($replacement, 2, 2));
+	}
+	$indices .= chr($index);
+    }
+    return ($indices, $decoded);
+}
+
 sub Help {
     die '
 scdcinepakencodeframe [options] <tiledatafiles...>
@@ -311,5 +491,7 @@ scdcinepakencodeframe [options] <tiledatafiles...>
 [options]
   -codebooksfill  fill the codebooks so always have 256 entries
   -tilesglob=<pattern>  read matching tile files in filename order
+  -budgetplan=<file>  bound packed Sega CD frames using a mux read plan
+  -allowbudgetoverrun  continue if the playback budget cannot be met
 ';
 }
